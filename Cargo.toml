@@ -1,0 +1,56 @@
+﻿[workspace]
+resolver = "2"
+members = [
+    "crates/morphpq-core",
+    "crates/morphpq-auth",
+    "crates/morphpq-wire",
+    "crates/morphpq-cli",
+    "crates/morphpq-ffi",
+]
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "1.0.0-rc.1"
+edition = "2021"
+rust-version = "1.80"
+authors = ["Phazel Labs <security@morphpq.org>"]
+license = "AGPL-3.0-or-later OR LicenseRef-MorphPQ-Commercial"
+repository = "https://github.com/phazel-labs/morphpq"
+homepage = "https://morphpq.org"
+
+[workspace.dependencies]
+blake3 = { version = "1.5", default-features = false, features = ["zeroize"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["zeroize"] }
+fips203 = { version = "0.4", default-features = false, features = ["ml-kem-768", "ml-kem-1024"] }
+fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-87"] }
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
+subtle = { version = "2.6", default-features = false }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+webpki-roots = "1"
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1.8", default-features = false, features = ["derive", "alloc"] }
+
+# Keep PQ primitives fast during `cargo test` while preserving line-table backtraces without multi-GB PDB bloat.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.fips203]
+opt-level = 3
+[profile.dev.package.fips204]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

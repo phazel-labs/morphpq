@@ -1,0 +1,311 @@
+(* ========================================================================= *)
+(* MorphPQ v2.0 — Post-Compromise Healing (In-Band PQ-PCS, Faz C.1),         *)
+(* 5-Key Symmetric PFS Ratchet, 30s Cross-Shell Handover Lock & Roaming      *)
+(* ProVerif 2.05 Symbolic Security Proof (`[DISC-40..42]`)                   *)
+(* ========================================================================= *)
+
+free c_net: channel.
+free c_heal_c2s: channel [private].
+free c_heal_s2c: channel [private].
+
+type skey.
+type pkey.
+type pq_skey.
+type pq_pkey.
+type pq_ct.
+type key.
+type token.
+type blind_req.
+type blind_resp.
+
+(* ---- Single Commutative Diffie-Hellman Theory (`[DISC-42]` instant Linear part) ---- *)
+fun dh_pk(skey): pkey.
+fun dh(skey, pkey): bitstring.
+equation forall a: skey, b: skey; dh(a, dh_pk(b)) = dh(b, dh_pk(a)).
+
+(* ---- Post-Quantum KEM (ML-KEM-1024 — IND-CCA2) ---- *)
+fun pq_pub(pq_skey): pq_pkey.
+fun pq_encaps_ct(pq_pkey, bitstring): pq_ct.
+fun pq_encaps_ss(pq_pkey, bitstring): bitstring.
+fun pq_decaps(pq_skey, pq_ct): bitstring
+reduc forall sk: pq_skey, r: bitstring;
+    pq_decaps(sk, pq_encaps_ct(pq_pub(sk), r)) = pq_encaps_ss(pq_pub(sk), r).
+
+(* ---- Domain-Separated BLAKE3 KDF & Hash ---- *)
+fun ct_to_bs(pq_ct): bitstring [typeConverter].
+fun pk_to_bs(pkey): bitstring [typeConverter].
+fun h_mix(bitstring, bitstring): bitstring.
+fun kdf_ck(bitstring, bitstring): bitstring.
+fun kdf_key(bitstring, bitstring): key.
+fun kdf_root0(bitstring): bitstring.
+fun kdf_c2s(bitstring): key.
+fun kdf_s2c(bitstring): key.
+fun kdf_sid(bitstring): bitstring.
+fun kdf_ratch(bitstring): bitstring.
+fun kdf_pqpcs(bitstring, bitstring, bitstring, bitstring): bitstring.
+fun b3_mac(bitstring, bitstring): bitstring.
+
+(* ---- AEAD (XChaCha20-Poly1305) ---- *)
+fun aead_enc(key, bitstring, bitstring): bitstring.
+fun aead_dec(key, bitstring, bitstring): bitstring
+reduc forall k: key, ad: bitstring, pt: bitstring;
+    aead_dec(k, ad, aead_enc(k, ad, pt)) = pt.
+
+(* ---- Target-Server Bound Blind Token (`0x04`, Ristretto255) ---- *)
+fun voprf_pk(skey): pkey.
+fun voprf_bound_blind(bitstring, bitstring, bitstring): blind_req.
+fun voprf_eval(skey, blind_req): blind_resp.
+fun voprf_unblind(bitstring, bitstring, blind_resp): token.
+fun voprf_bound_verify(pkey, bitstring, token): bool
+reduc forall isk: skey, t: bitstring, sb: bitstring, r: bitstring;
+    voprf_bound_verify(
+        voprf_pk(isk),
+        sb,
+        voprf_unblind(sb, r, voprf_eval(isk, voprf_bound_blind(t, sb, r)))
+    ) = true.
+
+const PROTO_ID: bitstring.
+const CLIENT_HELLO_PREFIX: bitstring.
+const SERVER_HELLO_PREFIX: bitstring.
+const TAG_AUTH: bitstring.
+const TAG_META: bitstring.
+const TAG_PQ_INIT: bitstring.
+const TAG_PQ_RESP: bitstring.
+const TAG_PATH_CHAL: bitstring.
+const TAG_PATH_RESP: bitstring.
+const SHELL_1: bitstring.
+const SHELL_2: bitstring.
+
+free payload_epoch0_pfs: bitstring [private].
+free payload_post_pqpcs_c2s: bitstring [private].
+free payload_post_pqpcs_s2c: bitstring [private].
+
+(* ---- Non-Disjunctive 30s Cross-Shell Handover & Single-Spend Restrictions ---- *)
+event TokenBoundToSession(token, bitstring, pkey).
+event SessionConfirmedTraffic(token, pkey).
+event HandoverAccepted(token, pkey).
+
+restriction t: token, sh: bitstring, es1: pkey, es2: pkey;
+    event(TokenBoundToSession(t, sh, es1)) && event(TokenBoundToSession(t, sh, es2)) ==> es1 = es2.
+
+restriction t: token, es1: pkey, es2: pkey;
+    event(SessionConfirmedTraffic(t, es1)) && event(HandoverAccepted(t, es2)) ==> false.
+
+event ClientSentPathResp(pkey, pq_pkey, bitstring, bitstring, bitstring).
+event ServerRoamValidated(pkey, pq_pkey, bitstring, bitstring, bitstring).
+event ClientHealedPqPcs(pkey, pq_pkey, bitstring, key, key).
+event ServerHealedPqPcs(pkey, pq_pkey, bitstring, key, key).
+
+(* ========================================================================= *)
+(* Security Queries (6/6)                                                    *)
+(* ========================================================================= *)
+
+query attacker(payload_epoch0_pfs).
+query attacker(payload_post_pqpcs_c2s).
+query attacker(payload_post_pqpcs_s2c).
+
+query sx: pkey, spq: pq_pkey, hid: bitstring, kc2: key, ks2: key;
+    inj-event(ClientHealedPqPcs(sx, spq, hid, kc2, ks2)) ==>
+    inj-event(ServerHealedPqPcs(sx, spq, hid, kc2, ks2)).
+
+query sx: pkey, spq: pq_pkey, hid: bitstring, cn: bitstring, ep: bitstring;
+    inj-event(ServerRoamValidated(sx, spq, hid, cn, ep)) ==>
+    inj-event(ClientSentPathResp(sx, spq, hid, cn, ep)).
+
+query t: token, es1: pkey, es2: pkey;
+    event(SessionConfirmedTraffic(t, es1)) && event(HandoverAccepted(t, es2)).
+
+(* ========================================================================= *)
+(* Client Process                                                            *)
+(* ========================================================================= *)
+let Client(s_x_pk: pkey, s_pq_pk: pq_pkey, issuer_sk: skey) =
+    let s_bundle = (s_x_pk, s_pq_pk) in
+    new t_val: bitstring;
+    new t_blind: bitstring;
+    let tok = voprf_unblind(
+        s_bundle,
+        t_blind,
+        voprf_eval(issuer_sk, voprf_bound_blind(t_val, s_bundle, t_blind))
+    ) in
+    new hid: bitstring;
+    new ec_sk: skey;
+    let ec_pk = dh_pk(ec_sk) in
+    new ec_pq_sk: pq_skey;
+    let ec_pq_pk = pq_pub(ec_pq_sk) in
+    new pq_rand_s: bitstring;
+    let ct_pq_s = pq_encaps_ct(s_pq_pk, pq_rand_s) in
+    let ss_pq_s = pq_encaps_ss(s_pq_pk, pq_rand_s) in
+    let ss_es = dh(ec_sk, s_x_pk) in
+
+    let h1 = h_mix(PROTO_ID, s_bundle) in
+    let h2 = h_mix(h_mix(h1, CLIENT_HELLO_PREFIX), (hid, ec_pk)) in
+    let ck1 = kdf_ck(PROTO_ID, ss_es) in
+    let h3 = h_mix(h2, ct_to_bs(ct_pq_s)) in
+    let ck2 = kdf_ck(ck1, ss_pq_s) in
+    let k2  = kdf_key(ck1, ss_pq_s) in
+
+    let enc_auth = aead_enc(k2, h3, (TAG_AUTH, SHELL_1, tok, ec_pq_pk)) in
+    let h4 = h_mix(h3, enc_auth) in
+    let mac1 = b3_mac(s_bundle, (CLIENT_HELLO_PREFIX, hid, ec_pk, ct_pq_s, enc_auth)) in
+    out(c_net, (CLIENT_HELLO_PREFIX, hid, ec_pk, ct_pq_s, enc_auth, mac1));
+
+    in(c_net, (=SERVER_HELLO_PREFIX, =hid, es_pk: pkey, ct_pq_e: pq_ct, enc_meta: bitstring, smac1: bitstring));
+    if smac1 = b3_mac(s_bundle, (SERVER_HELLO_PREFIX, hid, es_pk, ct_pq_e, enc_meta)) then
+    let h5 = h_mix(h_mix(h4, SERVER_HELLO_PREFIX), pk_to_bs(es_pk)) in
+    let ck3 = kdf_ck(ck2, dh(ec_sk, es_pk)) in
+    let h6 = h_mix(h5, ct_to_bs(ct_pq_e)) in
+    let ss_pq_e = pq_decaps(ec_pq_sk, ct_pq_e) in
+    let ck4 = kdf_ck(ck3, ss_pq_e) in
+    let k4  = kdf_key(ck3, ss_pq_e) in
+    let (=TAG_META, =SHELL_1, sid0_meta: bitstring) = aead_dec(k4, h6, enc_meta) in
+    let h7 = h_mix(h6, enc_meta) in
+
+    let root0 = kdf_root0((ck4, h7)) in
+    let kc0 = kdf_c2s(root0) in
+    let sid0 = kdf_sid(root0) in
+    out(c_net, aead_enc(kc0, sid0, payload_epoch0_pfs));
+
+    let root1 = kdf_ratch(root0) in
+    let kc1 = kdf_c2s(root1) in
+    let ks1 = kdf_s2c(root1) in
+    let sid1 = kdf_sid(root1) in
+
+    in(c_net, enc_chal: bitstring);
+    let (=TAG_PATH_CHAL, chal_n: bitstring) = aead_dec(ks1, sid1, enc_chal) in
+    new roamed_ep: bitstring;
+    event ClientSentPathResp(s_x_pk, s_pq_pk, hid, chal_n, roamed_ep);
+    out(c_net, aead_enc(kc1, sid1, (TAG_PATH_RESP, chal_n, roamed_ep)));
+
+    in(c_heal_s2c, (=hid, =chal_n));
+    out(c_net, (root1, kc1, ks1, sid1));
+
+    new rk_xc_sk: skey;
+    let rk_xc_pk = dh_pk(rk_xc_sk) in
+    new rk_pq_sk: pq_skey;
+    let rk_pq_pk = pq_pub(rk_pq_sk) in
+    let init_blob = (pk_to_bs(rk_xc_pk), rk_pq_pk) in
+    let wire_pq_init = aead_enc(kc1, sid1, (TAG_PQ_INIT, rk_xc_pk, rk_pq_pk)) in
+    out(c_net, wire_pq_init);
+    out(c_heal_c2s, (hid, wire_pq_init));
+
+    in(c_heal_s2c, (=hid, wire_pq_resp: bitstring));
+    let (=TAG_PQ_RESP, rk_xs_pk: pkey, rk_ct: pq_ct) = aead_dec(ks1, sid1, wire_pq_resp) in
+    let ss_x_rk = dh(rk_xc_sk, rk_xs_pk) in
+    let ss_pq_rk = pq_decaps(rk_pq_sk, rk_ct) in
+    let tr_bind = h_mix(init_blob, (pk_to_bs(rk_xs_pk), ct_to_bs(rk_ct))) in
+    let root2 = kdf_pqpcs(root1, ss_x_rk, ss_pq_rk, tr_bind) in
+    let kc2 = kdf_c2s(root2) in
+    let ks2 = kdf_s2c(root2) in
+    let sid2 = kdf_sid(root2) in
+
+    event ClientHealedPqPcs(s_x_pk, s_pq_pk, hid, kc2, ks2);
+    out(c_net, aead_enc(kc2, sid2, payload_post_pqpcs_c2s));
+    in(c_net, post_s2c_ct: bitstring);
+    let pt_post_s2c = aead_dec(ks2, sid2, post_s2c_ct) in
+    0.
+
+(* ========================================================================= *)
+(* Server Process                                                            *)
+(* ========================================================================= *)
+let Server(s_x_sk: skey, s_pq_sk: pq_skey, issuer_pk: pkey) =
+    let s_x_pk = dh_pk(s_x_sk) in
+    let s_pq_pk = pq_pub(s_pq_sk) in
+    let s_bundle = (s_x_pk, s_pq_pk) in
+
+    in(c_net, (=CLIENT_HELLO_PREFIX, hid: bitstring, ec_pk: pkey, ct_pq_s: pq_ct, enc_auth: bitstring, mac1: bitstring));
+    if mac1 = b3_mac(s_bundle, (CLIENT_HELLO_PREFIX, hid, ec_pk, ct_pq_s, enc_auth)) then
+    let ss_es = dh(s_x_sk, ec_pk) in
+    let ss_pq_s = pq_decaps(s_pq_sk, ct_pq_s) in
+
+    let h1 = h_mix(PROTO_ID, s_bundle) in
+    let h2 = h_mix(h_mix(h1, CLIENT_HELLO_PREFIX), (hid, ec_pk)) in
+    let ck1 = kdf_ck(PROTO_ID, ss_es) in
+    let h3 = h_mix(h2, ct_to_bs(ct_pq_s)) in
+    let ck2 = kdf_ck(ck1, ss_pq_s) in
+    let k2  = kdf_key(ck1, ss_pq_s) in
+
+    let (=TAG_AUTH, rx_shell: bitstring, tok: token, ec_pq_pk: pq_pkey) = aead_dec(k2, h3, enc_auth) in
+    if voprf_bound_verify(issuer_pk, s_bundle, tok) = true then
+    if rx_shell = SHELL_2 then
+        new es_ho_sk: skey;
+        let es_ho_pk = dh_pk(es_ho_sk) in
+        event TokenBoundToSession(tok, SHELL_2, es_ho_pk);
+        event HandoverAccepted(tok, es_ho_pk);
+        0
+    else if rx_shell = SHELL_1 then
+    let h4 = h_mix(h3, enc_auth) in
+
+    new es_sk: skey;
+    let es_pk = dh_pk(es_sk) in
+    event TokenBoundToSession(tok, SHELL_1, es_pk);
+    new pq_rand_e: bitstring;
+    let ct_pq_e = pq_encaps_ct(ec_pq_pk, pq_rand_e) in
+    let ss_pq_e = pq_encaps_ss(ec_pq_pk, pq_rand_e) in
+    new sid0_meta: bitstring;
+
+    let h5 = h_mix(h_mix(h4, SERVER_HELLO_PREFIX), pk_to_bs(es_pk)) in
+    let ck3 = kdf_ck(ck2, dh(es_sk, ec_pk)) in
+    let h6 = h_mix(h5, ct_to_bs(ct_pq_e)) in
+    let ck4 = kdf_ck(ck3, ss_pq_e) in
+    let k4  = kdf_key(ck3, ss_pq_e) in
+    let enc_meta = aead_enc(k4, h6, (TAG_META, SHELL_1, sid0_meta)) in
+    let h7 = h_mix(h6, enc_meta) in
+    let smac1 = b3_mac(s_bundle, (SERVER_HELLO_PREFIX, hid, es_pk, ct_pq_e, enc_meta)) in
+    out(c_net, (SERVER_HELLO_PREFIX, hid, es_pk, ct_pq_e, enc_meta, smac1));
+
+    let root0 = kdf_root0((ck4, h7)) in
+    let kc0 = kdf_c2s(root0) in
+    let sid0 = kdf_sid(root0) in
+    in(c_net, e0_ct: bitstring);
+    let pt_e0 = aead_dec(kc0, sid0, e0_ct) in
+    event SessionConfirmedTraffic(tok, es_pk);
+
+    let root1 = kdf_ratch(root0) in
+    let kc1 = kdf_c2s(root1) in
+    let ks1 = kdf_s2c(root1) in
+    let sid1 = kdf_sid(root1) in
+
+    new chal_n: bitstring;
+    out(c_net, aead_enc(ks1, sid1, (TAG_PATH_CHAL, chal_n)));
+    in(c_net, resp_ct: bitstring);
+    let (=TAG_PATH_RESP, =chal_n, roamed_ep: bitstring) = aead_dec(kc1, sid1, resp_ct) in
+    event ServerRoamValidated(s_x_pk, s_pq_pk, hid, chal_n, roamed_ep);
+    out(c_heal_s2c, (hid, chal_n));
+
+    in(c_heal_c2s, (=hid, wire_pq_init: bitstring));
+    let (=TAG_PQ_INIT, rk_xc_pk: pkey, rk_pq_pk: pq_pkey) = aead_dec(kc1, sid1, wire_pq_init) in
+    new rk_xs_sk: skey;
+    let rk_xs_pk = dh_pk(rk_xs_sk) in
+    new rk_pq_r: bitstring;
+    let rk_ct = pq_encaps_ct(rk_pq_pk, rk_pq_r) in
+    let ss_pq_rk = pq_encaps_ss(rk_pq_pk, rk_pq_r) in
+    let ss_x_rk = dh(rk_xs_sk, rk_xc_pk) in
+    let tr_bind = h_mix((pk_to_bs(rk_xc_pk), rk_pq_pk), (pk_to_bs(rk_xs_pk), ct_to_bs(rk_ct))) in
+    let wire_pq_resp = aead_enc(ks1, sid1, (TAG_PQ_RESP, rk_xs_pk, rk_ct)) in
+    out(c_net, wire_pq_resp);
+    out(c_heal_s2c, (hid, wire_pq_resp));
+
+    let root2 = kdf_pqpcs(root1, ss_x_rk, ss_pq_rk, tr_bind) in
+    let kc2 = kdf_c2s(root2) in
+    let ks2 = kdf_s2c(root2) in
+    let sid2 = kdf_sid(root2) in
+    event ServerHealedPqPcs(s_x_pk, s_pq_pk, hid, kc2, ks2);
+
+    in(c_net, post_c2s_ct: bitstring);
+    let pt_post_c2s = aead_dec(kc2, sid2, post_c2s_ct) in
+    out(c_net, aead_enc(ks2, sid2, payload_post_pqpcs_s2c));
+    0.
+
+process
+    new s_x_sk: skey;
+    new s_pq_sk: pq_skey;
+    new issuer_sk: skey;
+    let s_x_pk = dh_pk(s_x_sk) in
+    let s_pq_pk = pq_pub(s_pq_sk) in
+    let issuer_pk = voprf_pk(issuer_sk) in
+    out(c_net, (s_x_pk, s_pq_pk, issuer_pk));
+    (
+      (!Client(s_x_pk, s_pq_pk, issuer_sk)) |
+      (!Server(s_x_sk, s_pq_sk, issuer_pk)) |
+      (phase 1; out(c_net, (s_x_sk, s_pq_sk)))
+    )

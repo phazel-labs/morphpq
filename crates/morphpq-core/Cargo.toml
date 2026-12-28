@@ -1,0 +1,26 @@
+[package]
+name = "morphpq-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+description = "Minimal no_std-ready cryptographic core for MorphPQ-Suite-1 (X25519 + ML-KEM-1024 + XChaCha20-Poly1305 + BLAKE3)"
+
+[features]
+default = ["std"]
+std = ["rand_core/getrandom"]
+
+[dependencies]
+blake3.workspace = true
+chacha20poly1305.workspace = true
+fips203.workspace = true
+rand_core = { version = "0.6", default-features = false }
+subtle.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rand_core = { version = "0.6", default-features = false, features = ["getrandom"] }

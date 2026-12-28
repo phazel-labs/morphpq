@@ -1,0 +1,77 @@
+# MorphPQ Hybrid Open-Core Licensing Overview
+
+Copyright (c) 2026 Phazel Labs ([Legal Entity — Pre-GA Registration]).
+All rights reserved.
+
+The **MorphPQ** repository uses a **Hybrid Open-Core Dual-Layer Licensing**
+architecture designed to keep the core cryptographic standard maximally open
+for universal interoperability, OS kernel adoption, and independent security
+verification, while protecting the anti-DPI wire shells, SDKs, and commercial
+enterprise offerings under a clear copyleft-or-commercial boundary.
+
+---
+
+## 1. Layer-by-Layer License Matrix
+
+| Layer | Components / Paths | License | Full Text / Policy |
+| :--- | :--- | :--- | :--- |
+| **Layer 1 — Protocol Standard & Minimal Core** | `crates/morphpq-core/`, `crates/morphpq-auth/`, `SPEC.md`, `test-vectors/`, `formal-proofs/` | **`MIT OR Apache-2.0`** *(future Linux kernel module: `GPL-2.0-only`)* | [LICENSE-MIT](LICENSE-MIT) · [LICENSE-APACHE](LICENSE-APACHE) |
+| **Layer 2 — Anti-DPI Wire Shells, Reference CLI & SDK** | `crates/morphpq-wire/`, `crates/morphpq-cli/`, `crates/morphpq-ffi/` *(optional commercial OEM gate `morphpq-gate` excluded from pure 5-crate FOSS release)* | **`AGPL-3.0-or-later OR LicenseRef-MorphPQ-Commercial`** | [LICENSE-AGPL-3.0](LICENSE-AGPL-3.0) · [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) |
+| **Layer 3 — Proprietary Commercial Product** *(private repo)* | `desktop/phazel-desktop/`, `backend/`, `node-agent/`, `mobile/`, `web/`, `infra/`, `crates/morphpq-gate/` *(commercial OEM builds)* | **`LicenseRef-Proprietary`** | Private commercial software; not licensed under open-source terms |
+| **Layer 4 — Optional Extensions** *(extracted to standalone `morphpq-extensions`)* | `morphpq-msg`, `morphpq-vault`, `morphpq-chain` | **`AGPL-3.0-or-later OR LicenseRef-MorphPQ-Commercial`** | [LICENSE-AGPL-3.0](LICENSE-AGPL-3.0) · [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) |
+
+---
+
+## 2. How Each Layer Works
+
+### Layer 1 (`MIT OR Apache-2.0`)
+You may use, study, copy, modify, merge, publish, distribute, sublicense, and
+embed Layer 1 crates (`morphpq-core`, `morphpq-auth`), the protocol
+specification (`SPEC.md`), deterministic test vectors (`test-vectors/`), and
+formal verification models (`formal-proofs/`) under **either** the **MIT
+License** ([LICENSE-MIT](LICENSE-MIT)) **or** the **Apache License, Version
+2.0** ([LICENSE-APACHE](LICENSE-APACHE)), at your option. Any future Linux
+kernel-space implementation of MorphPQ will be distributed under
+`GPL-2.0-only` for Linux kernel compatibility.
+
+### Layer 2 (`AGPL-3.0-or-later OR LicenseRef-MorphPQ-Commercial`)
+You may use, audit, modify, self-host, and redistribute Layer 2 crates
+(`morphpq-wire`, `morphpq-cli`, `morphpq-ffi`) under **either**:
+
+1. **Open Source — GNU Affero General Public License v3.0 or later**
+   ([LICENSE-AGPL-3.0](LICENSE-AGPL-3.0)), subject to the Additional
+   Trademark Terms under AGPLv3 Section 7(e) set out in
+   [TRADEMARKS.md](TRADEMARKS.md) (the pure 5-crate FOSS release builds and
+   operates with zero dependency on `morphpq-gate`); **OR**
+2. **Commercial / OEM / Enterprise License**
+   (`LicenseRef-MorphPQ-Commercial`) obtained directly from Phazel Labs, as
+   described in [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md).
+
+### Layer 4 (`morphpq-msg`, `morphpq-vault`, `morphpq-chain`)
+The optional ecosystem extension crates have been physically extracted into a
+standalone `morphpq-extensions` workspace under
+`AGPL-3.0-or-later OR LicenseRef-MorphPQ-Commercial` so that the primary
+`morphpq` repository remains focused solely on the pure VPN protocol stack.
+
+---
+
+## 3. Precedence, Trademarks, and Third-Party Attributions
+
+- **Authoritative File & Crate Notices:** Where a crate's `Cargo.toml` or an
+  individual source file's `SPDX-License-Identifier` header specifies a
+  license, that crate-level or file-level designation governs that component.
+- **Trademarks (AGPLv3 §7(e) & Apache-2.0 §6):** No license granted in this
+  repository conveys any trademark, service mark, or trade-name rights in
+  `"MorphPQ"`, `"Phazel"`, `"Phazel Labs"`, `"Phazel VPN"`, or
+  `"MorphPQ Certified"`. See [TRADEMARKS.md](TRADEMARKS.md).
+- **Third-Party Software & Data Notices:** Compiled binaries, libraries, and
+  SDK artifacts include third-party open-source dependencies (including
+  `MPL-2.0`, `CDLA-Permissive-2.0`, `Apache-2.0`, `BSD-3-Clause`, `ISC`, and
+  `Unicode-3.0` components) whose upstream license notices cannot be waived by
+  Phazel Labs. All open-source and commercial distributors MUST comply with
+  [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [NOTICE](NOTICE).
+- **Contributions:** External contributions require both DCO sign-off and an
+  executed Harmony-style Contributor License Agreement ([CLA.md](CLA.md)). See
+  [CONTRIBUTING.md](CONTRIBUTING.md).
+
+For commercial licensing or trademark inquiries: `licensing@morphpq.org`

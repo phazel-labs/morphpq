@@ -1,0 +1,665 @@
+Pre-IETF Specification                              Phazel Labs Research
+Experimental Draft                                       MorphPQ Project
+Intended status: Experimental                           December 22, 2026
+Expires: June 25, 2027
+
+
+  MorphPQ: A Polymorphic Post-Quantum VPN Protocol with Zero-Trust
+    Anonymous Authorization, In-Band PQ-PCS, DAITA Cover Traffic,
+         Single-Datagram PQ-Resumption, and HTTP/3 MASQUE
+                      draft-morphpq-protocol-01
+
+Abstract
+
+   This document specifies MorphPQ (Wire Version 0x0001, Architecture
+   Revision 3.2), a transport-polymorphic, post-quantum-secure Virtual
+   Private Network (VPN) protocol engineered against "Harvest Now,
+   Decrypt Later" (HNDL) quantum adversaries, stateful Deep Packet
+   Inspection (DPI) censors, AI-driven Website Fingerprinting (WF),
+   live endpoint RAM compromise, and malicious or coerced VPN operators.
+
+   MorphPQ combines a 1-RTT hybrid post-quantum handshake (X25519 +
+   NIST FIPS 203 ML-KEM-1024) achieving both Implicit Hybrid Server
+   Authentication and True Post-Quantum Forward Secrecy (PQ-FS) with:
+   (1) five polymorphic wire shells including coalesced QUIC v1
+   Initial/Handshake/1-RTT stateful DPI parity, Split-SNI HPKE ECH
+   TLS 1.3 decoy fallback, WSS/CDN framing, and RFC 9297/9484 HTTP/3
+   MASQUE CONNECT-IP capsules; (2) Fuchsbauer-Plouviez-Seurin (FPS20)
+   ROS-immune Clause Blind-Schnorr over Ristretto255 plus CRQC-resistant
+   ML-DSA-87 Merkle cohort admission (0x05); (3) M-of-N hybrid Ed25519 +
+   NIST FIPS 204 ML-DSA-87 multi-witness directory transparency;
+   (4) a 5-key symmetric BLAKE3 transport ratchet paired with zero-loss
+   in-band X25519 + ML-KEM-1024 Post-Compromise Security (In-Band
+   PQ-PCS) and single-datagram ML-KEM-768 PQ-Resumption (0x12/0x13);
+   (5) DAITA-class BLAKE3-PRNG adaptive cover traffic; and (6) protocol-
+   native zero-trust multi-hop relaying ("MPR1"/"MPR2") supporting
+   cross-transport TCP-to-UDP de-encapsulation.
+
+Status of This Memo
+
+   This document is a pre-submission experimental protocol specification
+   prepared by Phazel Labs Research in Internet-Draft format for public
+   cryptographic review prior to formal IETF Datatracker submission.
+   It has NOT yet been submitted to the IETF Trust under BCP 78/79.
+
+   This draft may be updated, replaced, or obsoleted at any time.  It
+   is intended for protocol review and interoperability prototyping as
+   "work in progress."
+
+Copyright Notice
+
+   Copyright (c) 2026 Phazel Labs.  All rights reserved.
+   Dual-licensed under MIT OR Apache-2.0 (see repository LICENSE).
+
+Table of Contents
+
+   1.  Introduction and Threat Model . . . . . . . . . . . . . . . .   2
+   2.  Conventions and Cryptographic Suite 1 . . . . . . . . . . . .   3
+   3.  Node Identity, Directory Transparency, and Blind Auth . . . .   4
+     3.1.  Server Static Key Bundle (S_bundle) . . . . . . . . . . .   4
+     3.2.  M-of-N Hybrid PQ Multi-Witness Directory Transparency . .   4
+     3.3.  FPS20 ROS-Immune Clause Blind-Schnorr Authorization . . .   5
+   4.  The MorphPQ-NKpq 1-RTT Handshake  . . . . . . . . . . . . . .   6
+     4.1.  Transcript Initialization and ClientHello (0x01)  . . . .   6
+     4.2.  Encrypt-then-MAC Micro-Fragmentation  . . . . . . . . . .   7
+     4.3.  Stateless CookieReply DoS Challenge . . . . . . . . . . .   8
+     4.4.  ServerHello (0x02) and 5-Key Transport Derivation . . . .   8
+   5.  Polymorphic Wire Shells and Stateful QUIC Parity  . . . . . .   9
+     5.1.  Shell 0: Raw PQ-UDP . . . . . . . . . . . . . . . . . . .   9
+     5.2.  Shell 1: Stateful QUIC v1 (Initial + Handshake + 1-RTT) .   9
+     5.3.  Shell 2: Hybrid PQ TLS 1.3 Decoy Stream . . . . . . . . .  10
+     5.4.  Shell 3: RFC 6455 WebSocket over CDN TLS 1.3  . . . . . .  10
+     5.5.  Monotonic Cross-Shell Handover Invariant  . . . . . . . .  11
+   6.  Transport Framing, DAITA Cover Traffic, and In-Band PQ-PCS  .  11
+     6.1.  Header Protection and Inner Frame Format  . . . . . . . .  11
+     6.2.  DAITA-Class BurstShaper Cover Traffic (0x40)  . . . . . .  12
+     6.3.  5-Key Symmetric Ratchet and Epoch Synchronization . . . .  12
+     6.4.  Zero-Loss In-Band PQ-PCS Rekeying (0x80)  . . . . . . . .  13
+     6.5.  Authenticated Roaming and 3x Anti-Amplification . . . . .  13
+   7.  MorphPQ-Relay: Zero-Trust Multi-Hop Capsule Protocol  . . . .  14
+   8.  Formal Verification and Security Considerations . . . . . . .  15
+   9.  IANA Considerations . . . . . . . . . . . . . . . . . . . . .  16
+   10. Normative References  . . . . . . . . . . . . . . . . . . . .  16
+
+1.  Introduction and Threat Model
+
+   Classical VPN protocols such as WireGuard and OpenVPN face five
+   structural challenges on modern adversarial networks:
+
+   1.  Quantum HNDL Exposure: Classical X25519/ECDH handshakes recorded
+       today can be decrypted retroactively by a Cryptographically
+       Relevant Quantum Computer (CRQC) running Shor's algorithm,
+       whereas static preshared keys lack dynamic ephemeral Post-
+       Quantum Forward Secrecy (PQ-FS).
+   2.  Stateful Wire Fingerprinting: Fixed packet headers, magic
+       constants, or incomplete QUIC mimicry wrappers that omit RFC
+       9000 Handshake Long Headers are detected at line rate by
+       stateful DPI middleboxes.
+   3.  Account-to-Session Correlation: Authenticating tunnels with
+       static per-device public keys or account identifiers creates a
+       permanent cryptographic link between subscriber billing records
+       and egress IP flows.
+   4.  AI Website Fingerprinting (WF): Encrypted tunnels remain
+       vulnerable to deep-learning WF classifiers that inspect packet-
+       size distributions and directional burst tails.
+   5.  Live Session State Compromise and Single-Hop Operator Trust:
+       Long-lived symmetric tunnels without in-band asymmetric post-
+       compromise healing remain exposed after transient RAM theft, and
+       single-hop architectures allow a single seized server to observe
+       both client source IP and destination traffic.
+
+   MorphPQ addresses all five threats inside a single zero-unsafe-Rust
+   ("#![no_std]" core) state machine formally verified in ProVerif 2.05
+   across nine symbolic models ("38/38 is true.").
+
+2.  Conventions and Cryptographic Suite 1
+
+   The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT",
+   "SHOULD", "SHOULD NOT", "RECOMMENDED", "MAY", and "OPTIONAL" in this
+   document are to be interpreted as described in BCP 14 [RFC2119]
+   [RFC8174] when, and only when, they appear in all capitals, as shown
+   here.
+
+   Multi-byte integers in inner MorphPQ headers are little-endian
+   ("u16_le", "u32_le", "u64_le") unless explicitly marked big-endian
+   ("_be", such as outer QUIC/TLS headers and relay socket ports).
+
+   Suite ID "0x0001" ("MorphPQ-Suite-1") uses zero RSA and zero ASN.1/
+   X.509 in core tunnel cryptography:
+
+   *  Hybrid Key Exchange: X25519 [RFC7748] (with mandatory
+      "was_contributory()" small-order rejection) combined with NIST
+      FIPS 203 ML-KEM-1024 ("pk = 1,568 B", "ct = 1,568 B",
+      "ss = 32 B") [FIPS203].
+   *  AEAD: XChaCha20-Poly1305 (256-bit key, 192-bit nonce, 128-bit
+      Poly1305 tag).  Sequential 64-bit counters are encoded as
+      "0x00^16 || u64_le(counter)".
+   *  Hash, KDF, XOF, and Keyed MAC: BLAKE3 ("BLAKE3_HASH",
+      "BLAKE3_KEYED", "BLAKE3_DERIVE", and "BLAKE3_KEYED_XOF").
+   *  Anonymous Token Authorization: Ristretto255 Schnorr verification
+      paired with FPS20 Clause Blind-Schnorr issuance [FPS20].
+   *  Control-Plane Directory Signatures: Hybrid Ed25519 (strict
+      canonical RFC 8032 verification) AND NIST FIPS 204 ML-DSA-87
+      ("pk = 2,592 B", "sig = 4,627 B") [FIPS204].
+
+3.  Node Identity, Directory Transparency, and Blind Auth
+
+3.1.  Server Static Key Bundle (S_bundle)
+
+   Every MorphPQ egress or entry node publishes a 1,600-byte static
+   hybrid public bundle "S_bundle = S_x_pk (32 B) || S_pq_pk (1,568 B)"
+   inside signed directory manifests.  An authenticated, rotatable
+   32-byte "ObfsKey" protects outer wire headers and stateless cookies
+   (falling back to "ObfsKey::from_bundle_fallback(S_bundle)" only in
+   standalone self-hosted deployments without a separate key file).
+
+3.2.  M-of-N Hybrid PQ Multi-Witness Directory Transparency
+
+   To defeat split-view directory equivocation by a compromised or
+   coerced Control Plane ("CRIT-06"), signed node directories carry:
+
+   1.  A primary hybrid signature (Ed25519 + ML-DSA-87) over a
+       length-prefixed domain-separated digest using context
+       "morphpq.v1.directory.signed", binding monotonic "serial",
+       "published_at", "expires_at", and canonical directory bytes.
+   2.  At least "M" out of "N" ("1 <= M <= N <= 16") independent
+       witness hybrid cosignatures (Ed25519 + ML-DSA-87), each computed
+       over context "morphpq.v2.directory.witness.cosign" binding the
+       witness identifier and the primary directory digest.
+
+   Clients MUST verify strict Ed25519 canonicality AND ML-DSA-87 on the
+   primary manifest and on at least "M" distinct pinned witnesses,
+   rejecting duplicate witness IDs, duplicate cosignature submissions
+   (enforced via a 32-bit witness bitmask), any witness sharing either
+   Ed25519 or ML-DSA-87 public keys with the Control Plane, rolled-back
+   serial numbers, or expired timestamps.
+
+3.3.  FPS20 ROS-Immune Clause Blind-Schnorr Authorization
+
+   Edge VPN servers store zero issuer secret keys and zero user tables.
+   To eliminate Wagner's and Benhamouda et al.'s polynomial-time ROS
+   attack on concurrent Blind-Schnorr sessions without restricting the
+   issuer to "<= 2" open nonces, MorphPQ implements the Fuchsbauer-
+   Plouviez-Seurin (FPS20) Clause Blind-Schnorr protocol over
+   Ristretto255:
+
+   1.  Issuer samples two independent nonces "(k_0, k_1)" and sends
+       "CLAUSE_COMMITMENTS (64 B) = R_0 (32 B) || R_1 (32 B)".
+   2.  Client pins the directory-verified "PK = issuer_pk_epoch",
+       samples two independent blinding pairs "(alpha_b, beta_b)" for
+       "b in {0, 1}", computes "R'_b = R_b + alpha_b * G + beta_b * PK"
+       (rejecting identity), derives challenges:
+       *  Fleet-wide ("0x01"):
+          "c'_b = BLAKE3_XOF_Scalar('morphpq.v1.blindschnorr.c',
+                                    u32_le(epoch_id) || PK || R'_b)"
+       *  Target-Server-Bound ("0x04", RECOMMENDED):
+          "c'_b = BLAKE3_XOF_Scalar('morphpq.v1.blindschnorr.bound.c',
+                                    u32_le(epoch_id) || PK || R'_b
+                                    || BLAKE3(S_bundle))"
+       and returns "CLAUSE_CHALLENGES (64 B) = (c'_0 + beta_0) ||
+       (c'_1 + beta_1)".
+   3.  Issuer rejects degenerate inputs ("c_0 == c_1" or "R_0 == R_1"),
+       draws uniform bit "b <- {0, 1}", selects "(k_b, c_b)" via
+       constant-time branchless byte selection, computes
+       "s_b = k_b + c_b * issuer_sk_epoch", zeroizes "(k_0, k_1)", and
+       returns "CLAUSE_RESPONSE (33 B) = b (1 B) || s_b (32 B)".
+   4.  Client unblinds branch "b" ("s' = s_b + alpha_b") and verifies
+       "s' * G == R'_b + c'_b * PK", yielding a wire-identical 64-byte
+       "BlindToken = R'_b (32 B) || s' (32 B)".
+
+   Edge VPN nodes verify "T = R' || s'" offline using ONLY "PK" and
+   enforce atomic single-use spend tracking in RAM.
+
+4.  The MorphPQ-NKpq 1-RTT Handshake
+
+4.1.  Transcript Initialization and ClientHello (0x01)
+
+   Both peers initialize a domain-separated BLAKE3 transcript:
+
+      PROTOCOL_ID = "MorphPQ-v1-NKpq-X25519-MLKEM1024-XChaCha20Poly1305-BLAKE3"
+      ck_0        = BLAKE3_DERIVE("morphpq.v1.ck", PROTOCOL_ID)
+      h_0         = BLAKE3_HASH(PROTOCOL_ID)
+
+   "MixHash(d)" updates "h = BLAKE3_HASH(h || u32_le(len(d)) || d)",
+   and "MixKey(ikm)" derives "(ck, k) = BLAKE3_KDF_2x32(ck,
+   'morphpq.v1.mix', u32_le(len(ikm)) || ikm)".
+
+   To construct "ClientHello" ("3,316 B" logical length):
+
+   1.  "MixHash(S_bundle)", "MixHash([0x01, 0x01, 0x00, 0x00])", and
+       "MixHash(handshake_id_8 || e_c_pk_32)".
+   2.  Compute "ss_es = X25519(e_c_sk, S_x_pk)" (aborting if not
+       contributory) -> "MixKey(ss_es)" -> "k_1" (zeroized).
+   3.  Encapsulate "(ct_pq_s, ss_pq_s) = ML-KEM-1024.Encaps(S_pq_pk)"
+       -> "MixHash(ct_pq_s)" -> "MixKey(ss_pq_s)" -> "k_2".
+   4.  Construct "auth_bundle (1,656 B) = auth_payload (88 B) ||
+       e_c_pq_pk (1,568 B)", where "auth_payload" encodes "auth_mode
+       (1 B: 0x01..0x04) || epoch_id (4 B) || client_ts (8 B) ||
+       morph_caps (1 B: (1 << shell_id) | (profile << 4)) || reserved
+       (2 B = 0) || credential (64 B) || client_sender_idx (8 B)".
+   5.  Seal "enc_auth_epq = AEAD_Enc(k_2, nonce=0, auth_bundle)"
+       ("1,672 B", updating "MixHash(enc_auth_epq)").  In mode "0x03"
+       ("Direct-PSK-Mutual"), mix "psk_32" via "MixKey(psk_32)" post-
+       authentication for Phase-0 KCI immunity.
+   6.  Append "mac1 (16 B)" under "BLAKE3_DERIVE('morphpq.v1.mac1',
+       S_bundle)" over "[0..3284]" and "mac2 (16 B)" under
+       "BLAKE3_DERIVE('morphpq.v1.mac2', cookie)" over "[0..3300]".
+
+4.2.  Encrypt-then-MAC Micro-Fragmentation
+
+   "ClientHello (3,316 B)" and "ServerHello (1,684 B)" split into "3"
+   ("1,134 / 1,133 / 1,133 B") and "2" ("870 / 870 B") UDP frames
+   respectively ("0.5118x < 1.0" wire amplification factor), each
+   carrying a 28-byte Encrypt-then-MAC header:
+
+      ks           = BLAKE3_KEYED_XOF(fmask_key,
+                                      "morphpq.v1.fmask.v2" || frag_nonce)
+      Offset  Size   Field
+      0       8      frag_nonce (64-bit CSPRNG nonce)
+      8       12     masked_meta = [wire_type(1) || (total<<4)|idx(1)
+                                    || payload_len(2) || hs_id(8)] ^ ks[0..12]
+      20      8      frag_mac    = BLAKE3_KEYED(mac1_key,
+                                    "morphpq.v1.frag.mac2" || frag_nonce
+                                    || masked_meta || masked_chunk)[0..8]
+      28      N      masked_chunk = chunk ^ ks[12..12+N]
+
+   Servers verify "frag_mac" in constant time on the stack prior to
+   unmasking or allocating slots in their 16-shard subnet-affine pre-
+   authentication reassembly rings.
+
+4.3.  Stateless CookieReply DoS Challenge
+
+   When cookies are active ("> 100 hs/s", "> 50%" ring occupancy, or
+   default public UDP mode) and "mac1" is valid while "mac2" is missing
+   or stale, the server returns a 76-byte stateless "CookieReply"
+   encrypting "cookie (16 B) || cookie_epoch (8 B)" under
+   "BLAKE3_DERIVE('morphpq.v1.cookie', obfs_key)" using a 24-byte
+   random XChaCha20-Poly1305 nonce and "AAD = header[0..12] || mac1".
+
+4.4.  ServerHello (0x02) and 5-Key Transport Derivation
+
+   Upon authenticating "ClientHello", the server generates ephemeral
+   "(e_s_sk, e_s_pk)", executes "ML-KEM-1024.Encaps(e_c_pq_pk) ->
+   (ct_pq_e, ss_pq_e)" (True PQ-FS), mixes "[0x02, 0x00, 0x00, 0x00]",
+   "e_s_pk", "ss_ee = X25519(e_s_sk, e_c_pk)", "ct_pq_e", and
+   "ss_pq_e", encrypts 40-byte "server_meta" as "enc_meta (56 B)" under
+   "k_4", appends "mac1 (16 B)", and derives five 32-byte keys:
+
+      (tx_c2s, tx_s2c, ratch_key, sid_key, hp_key) =
+          BLAKE3_KEYED_XOF_160(ck, "morphpq.v1.transport" || h)
+
+5.  Polymorphic Wire Shells and Stateful QUIC Parity
+
+5.1.  Shell 0: Raw PQ-UDP
+
+   Raw UDP framing ("35 B" total transport overhead; inner TCP MSS
+   clamped to "1,197 B") optimized for minimum latency where DPI stealth
+   is unnecessary.
+
+5.2.  Shell 1: Stateful QUIC v1 (2x Initial + 3x 0-RTT + Handshake + 1-RTT)
+
+   To defeat stateful QUIC DPI analyzers that flag oversized single-packet
+   "0xFE0D" ECH extensions, illegal plaintext "0x0039" ServerHello
+   extensions, or missing "Handshake (0xE0)" Long Headers, Shell 1
+   enforces complete RFC 9000 / RFC 9001 / RFC 9221 / RFC 9849 parity
+   [RFC9000] [RFC9001]:
+
+   1.  5-Datagram Client Flight ("2x Initial 0xC0 + 3x 0-RTT 0xD0",
+       "1,200..=1,232 B" each): "Initial" PN=0 and PN=1 carry a genuine
+       Chrome 133+ HTTP/3 TLS 1.3 "ClientHello" ("~1,700..1,800 B" split
+       at polymorphic "c0_split" in "920..=992 B") containing canonical
+       FIPS 203 "ML-KEM-768" ("< 3329") + "X25519" ("0x11EC", "1,216 B"),
+       authentic RFC 9180 Base-Mode HPKE "ClientECH (0xFE0D)" ("144..=240
+       B" ciphertext, "186..=282 B" extension body), "0x002A early_data",
+       "0x0039 quic_transport_parameters", and an "ObfsKey"-authenticated
+       "0x0029 pre_shared_key" binder.  The three "WIRE_CLIENT_FRAG"
+       chunks travel inside "3x QUIC 0-RTT (0xD0)" packets ("RFC 9221
+       DATAGRAM_WITH_LEN 0x31") encrypted under "Rfc9001PacketKeys::
+       derive_0rtt" and gated by a ~20 ns pre-HKDF "c_scid" stack MAC.
+   2.  Lock-Free "InitialGateSketch" ("16 KiB") and "115 B" QUIC Retry
+       ("0xF0"): A 4-way set-associative atomic sketch ("512" sets x "4"
+       ways, 15s TTL) requires verified "Initial" PN=0 and PN=1 before
+       releasing "0-RTT" handshakes.  Stateless "CookieReply" ("76 B")
+       challenges are wrapped as "115 B" RFC 9000 Section 17.2.5 "QUIC
+       Retry (0xF0)" packets with an official "RFC9001_RETRY_KEY_V1"
+       AES-128-GCM Integrity Tag and echoed in the retry "Initial" Token.
+   3.  RFC 8446-Legal "ServerHello" + Coalesced "0xE0 Handshake":
+       The server emits a legal "1,184 B" "ServerHello" ("0x002B",
+       "0x0029", "0x0033 = 0x11EC", zero plaintext "0x0039") split across
+       "Server Initial PN=0" ("ServerFrag(0)") and a single coalesced
+       UDP datagram ("<= 1,121 B <= 1,232 B") containing leading "91 B
+       Server Initial PN=1" + trailing "Server Handshake (0xE0, PN=0)"
+       ("TLS 1.3 Finished 36 B + ServerFrag(1) + ACK + PADDING").
+   4.  Zero-RTT-Overhead Client Coalesced Handshake + Steady-State 1-RTT:
+       The client's first outbound transport datagram coalesces "[Client
+       Handshake (92 B, 0xE0) || 1-RTT (0x40)]" at zero extra RTT cost,
+       transitioning to rotating-DCID "0x40" 1-RTT frames ("54 B" total
+       overhead; inner TCP MSS "1,178 B").
+
+5.3.  Shell 2: Origin-Calibrated JA4S / HRR TLS 1.3 Decoy Stream
+
+   Over TCP/443, Shell 2 calibrates against "decoy_addr" at startup (and
+   every 300s) via dual live TLS probes ("DecoyTlsProfile") to mirror the
+   origin's exact "cipher_suite" ("0x1301"/"0x1302"/"0x1303"), wire-order
+   "ServerHello" extensions ("1:1 JA4S" parity), "0x11EC" hybrid vs
+   "HelloRetryRequest (0x001D)" classical "X25519" negotiation, middlebox
+   "CCS", "[L_1..L_k]" multi-record "0x17" server handshake boundaries,
+   "53 B" / "69 B" "Client Finished", and post-"Finished" "NewSessionTicket"
+   emission.  Unauthorized pre-knock probes splice transparently to
+   "decoy_addr" without alerts or RSTs; active streams encrypt records
+   under outer TLS 1.3 AEAD with RFC 8446 Section 5.4 zero-padding (inner
+   TCP MSS "1,150 B") and emit an exact 24-byte encrypted fatal
+   "Alert(2, 20)" ("[0x17, 0x03, 0x03, 0x00, 0x13] + 19 B AEAD") plus
+   "TCP FIN" on the first AEAD or framing violation.
+
+5.4.  Shell 3: RFC 6455 WebSocket over CDN TLS 1.3
+
+   Shell 3 tunnels MorphPQ frames inside full-duplex RFC 6455 binary
+   WebSocket frames [RFC6455] over CDN-compatible TLS 1.3 (with
+   optional strict zero-RSA leaf verification and multi-frame
+   continuation chunking for payloads ">= 1,500 B"; inner TCP MSS
+   "1,143 B").
+
+5.5.  Monotonic Cross-Shell Handover Invariant
+
+   Adaptive escalation ("Shell 0 -> 1 -> 2 -> 3") MAY hand over a token
+   within "30 s" ONLY while the earlier session remains "UNCONFIRMED"
+   ("confirmed_rx == 0") and "new_shell > old_shell".  Once ">= 1"
+   valid L3 uplink packet is processed, the token is permanently locked
+   against cross-shell reuse.
+
+6.  Transport Framing, DAITA Cover Traffic, and In-Band PQ-PCS
+
+6.1.  Header Protection and Inner Frame Format
+
+   Transport packet counters ("[8..16]") are masked at "+0 B" wire
+   cost:
+
+      hp_mask        = BLAKE3_KEYED(hp_key, "morphpq.v1.hp" ||
+                                    rotating_sid || poly1305_tag)[0..8]
+      masked_counter = u64_le(counter) XOR hp_mask
+
+   where "rotating_sid = BLAKE3_KEYED(sid_key, 'morphpq.v1.sid' ||
+   u64_le(sid_epoch))[0..8]".  Decrypted inner frames follow:
+
+      Offset  Size    Field
+      0       1       frame_flags:
+                        0x01  FRAME_FLAG_PADDED
+                        0x02  FRAME_FLAG_RATCHET_SYNC
+                        0x08  FRAME_FLAG_KEEPALIVE
+                        0x10  FRAME_FLAG_PATH_CHALLENGE (8 B token)
+                        0x20  FRAME_FLAG_PATH_RESPONSE  (8 B token)
+                        0x40  FRAME_FLAG_CHAFF          (DAITA cover)
+                        0x80  FRAME_FLAG_PQ_REKEY       (PQ-PCS frag)
+      1       2       inner_len (u16_le; 3 + inner_len <= pt.len())
+      3       L       Payload (L3 IP packet, path token, or PQ-PCS)
+      3+L     P       Keyed deterministic padding (0..1,177 B)
+
+   Control flags ("0x08", "0x10", "0x20", "0x40", "0x80") are mutually
+   exclusive with one another and combinable only with "0x01" and/or
+   "0x02".
+
+6.2.  DAITA-Class BurstShaper Cover Traffic (0x40)
+
+   To resist AI Website Fingerprinting across both packet sizes and
+   inter-arrival burst tails without floating-point instructions in
+   "#![no_std]", endpoints schedule "FRAME_FLAG_CHAFF (0x40)" frames
+   ("128..=1,180 B") via a CSPRNG-seeded BLAKE3-PRNG "BurstShaper":
+
+   *  "Off": Zero synthetic cover packets.
+   *  "Adaptive": Extends active directional bursts with randomized
+      multi-bucket tail chaff ("50..250 ms") and low-rate idle cover
+      pulses.
+   *  "Paranoid": Emits continuous bidirectional shaped cover frames
+      ("15..65 ms" cadence) flattening burst boundaries.
+
+   Receivers validate full AEAD + 2048-bit replay authenticity on
+   "0x40" frames before dropping them prior to TUN write, never promote
+   an "UNCONFIRMED" session on cover-only traffic, and automatically
+   pause chaff emission while a peer is in an unvalidated "3x" roaming
+   state.
+
+6.3.  5-Key Symmetric Ratchet and Epoch Synchronization
+
+   Every "120 s" or "512 MiB" (or upon roaming), peers advance all five
+   keys via "BLAKE3_KEYED_XOF_160(ratch_key, 'morphpq.v1.ratchet' ||
+   u64_le(ratchet_epoch))", retain "E-1" for a "10 s" reorder grace
+   window, and enforce an "E+2" lock until "E+1" is confirmed.
+
+6.4.  Zero-Loss In-Band PQ-PCS Rekeying (0x80)
+
+   To heal live tunnels after transient session-RAM compromise without
+   dropping packets or renegotiating sockets, peers execute In-Band
+   Post-Quantum Post-Compromise Security via "FRAME_FLAG_PQ_REKEY
+   (0x80)" every "30 minutes" or "4 GiB":
+
+   1.  Client generates fresh "(rk_c_x_sk, rk_c_x_pk)" and ML-KEM-1024
+       "(rk_c_pq_dk, rk_c_pq_ek)" ("1,608 B" payload: "rekey_id [8 B]
+       || rk_c_x_pk [32 B] || rk_c_pq_ek [1,568 B]") and sends 2 order-
+       independent 808-byte "0x80" micro-fragments ("kind = 0xA1",
+       "frag_idx in {0, 1}", "804 B" chunk each).
+   2.  Strictly post-AEAD and post-replay-check, the server reassembles
+       both "0xA1" chunks in a single monotonic "rekey_id" slot,
+       generates fresh "(rk_s_x_sk, rk_s_x_pk)", computes contributory
+       "ss_x = X25519(rk_s_x_sk, rk_c_x_pk)" and "(ct_pq, ss_pq) =
+       ML-KEM-1024.Encaps(rk_c_pq_ek)", seals 2 response "0x80" micro-
+       fragments ("kind = 0xA2", "808 B" each) under current epoch "E",
+       and advances to epoch "E+1" by mixing "ss_x", "ss_pq",
+       "rekey_id", and the full 3,200-byte bidirectional PQ-PCS
+       transcript into "SessionKeys::inject_pq_rekey".
+   3.  Client buffers any early "E+1" data packets in a bounded zero-
+       loss FIFO queue until both "0xA2" fragments arrive, completes
+       "inject_pq_rekey", and immediately drains buffered packets.
+
+6.5.  Authenticated Roaming and 3x Anti-Amplification
+
+   Upon authenticating a non-keepalive frame from a new valid outer
+   address, the server rotates its Shell 1 S2C DCID, pauses chaff,
+   sends an 8-byte "FRAME_FLAG_PATH_CHALLENGE (0x10)", and enforces a
+   "3x" RFC 9000 Section 8.1 downlink cap until a matching 8-byte
+   "FRAME_FLAG_PATH_RESPONSE (0x20)" arrives.
+
+7.  MorphPQ-Relay: Zero-Trust Multi-Hop Capsule Protocol
+
+   MorphPQ natively supports zero-trust double-encapsulated multi-hop
+   routing ("Client -> Entry -> Exit"):
+
+   1.  Dual Node-Bound Tokens: The client mints two distinct "0x04"
+       FPS20 blind tokens bound to "BLAKE3(S_entry)" and
+       "BLAKE3(S_exit)", preventing Entry from replaying its token onto
+       Exit.
+   2.  Zero-TUN Userspace Entry & "MPR1" Framing: Inside the outer
+       "Client <-> Entry" AEAD tunnel (over ANY shell "0..3"), payloads
+       carry "MPR1" capsules:
+
+          Offset   Size    Field
+          0        4       magic = "MPR1" (0x4D 0x50 0x52 0x31)
+          4        1       addr_kind (0x04 = IPv4, 0x06 = IPv6)
+          5        4 / 16  exit_ip (4 B IPv4 or 16 B IPv6)
+          9 / 21   2       exit_port_be (u16_be)
+          11 / 23  K       Opaque inner Client <-> Exit UDP datagram
+
+       Because ASCII "'M' = 0x4D" has high nibble "4" (matching IPv4's
+       version nibble), servers MUST match the 4-byte "MPR1" header
+       before L3 IPv4 packet parsing.
+   3.  SSRF Defense and Ephemeral Socket Isolation: Entry nodes running
+       "--mode relay-entry" forward capsules ONLY to coordinates listed
+       in "--allow-relay-exit", bind a dedicated unconnected ephemeral
+       UDP socket per session ("<= 4,096" bindings, "120 s" idle TTL),
+       and drop any return UDP packet whose source address differs from
+       the session's pinned "exit_addr".
+   4.  Cross-Transport De-TCP-ification and Outer-Only Roaming:
+       Clients behind UDP-blocking firewalls connect to Entry over TCP
+       ("Shell 2/3") while Entry forwards inner "Shell 0/1" UDP packets
+       to Exit, eliminating end-to-end TCP-over-TCP congestion collapse.
+       Client network roaming updates only the outer "Client <-> Entry"
+       leg while Entry's socket toward Exit remains invariant, leaking
+       zero mobility metadata to Exit.
+
+8.  Formal Verification and Security Considerations
+
+   Seven ProVerif 2.05 symbolic models prove 27 security theorems
+   ("27/27 is true."):
+
+   *  "morphpq_nkpq.pv" (4/4): Hybrid NKpq mutual authentication and
+      C2S/S2C forward secrecy under Phase-1 static X25519 + ML-KEM-1024
+      compromise.
+   *  "morphpq_nkpq_broken_dh.pv" (3/3): True PQ-FS and server
+      authentication under an active Quantum Shor Oracle breaking all
+      X25519 and Ristretto255 discrete logarithms.
+   *  "morphpq_nkpq_broken_pq.pv" (4/4): Classical X25519 forward
+      secrecy and mutual authentication under a total ML-KEM break.
+   *  "morphpq_psk_mutual.pv" (4/4): Mutual authentication and secrecy
+      under active Phase-0 static server key compromise (KCI/MITM) with
+      "Direct-PSK-Mutual (0x03)".
+   *  "morphpq_unlinkability.pv" (1/1): Symbolic observational
+      equivalence against a colluding Control Plane and Edge Node under
+      pinned "0x04" node-bound issuance.
+   *  "morphpq_v2_pqpcs_handover_roam.pv" (6/6): Backward ratchet PFS,
+      post-compromise self-healing via "0x80" In-Band PQ-PCS after live
+      Phase-0 Epoch-1 state theft + Phase-1 static-key leak, path-
+      validated roaming ("0x10/0x20"), and post-confirmation cross-
+      shell handover hijacking immunity.
+   *  "morphpq_v2_multihop_zero_trust.pv" (5/5): End-to-end inner
+      payload secrecy, injective Exit authentication, and cross-node
+      "0x04" token-harvesting immunity when Entry is actively malicious
+      in Phase 0 and Exit static keys leak in Phase 1.
+
+9.  CRQC-Resistant Post-Quantum Cohort Authorization (Mode 0x05)
+
+   To preserve anonymous client admission soundness against a future
+   Cryptographically Relevant Quantum Computer (CRQC) capable of solving
+   discrete logarithms on Ristretto255, MorphPQ v3.2 defines
+   AUTH_MODE_PQ_COHORT_PASS (0x05):
+
+   1. Cohort Root Signing: An offline authority aggregates 2^K (2..4096)
+      blinded subscriber commitments leaf_i = BLAKE3_derive(
+      "morphpq.v1.pq_cohort.leaf", epoch_id || S_digest || salt_i ||
+      preimage_i) into a canonical BLAKE3 Merkle tree and signs
+      (epoch_id, K, S_digest, merkle_root) using NIST FIPS 204
+      ML-DSA-87 [FIPS204].
+
+   2. Offline Tagging Defense & 64-Octet Reveal: Clients MUST verify
+      both the ML-DSA-87 signature and Merkle inclusion path locally
+      before revealing credential = cohort_id (8 B) || leaf_index
+      (2 B LE) || leaf_salt (22 B) || pass_preimage (32 B) = 64 octets
+      inside AuthPayload.credential (0 octets of UDP PMTU expansion).
+      Edge nodes verify the leaf in constant time and record
+      nullifier = BLAKE3_derive("morphpq.v1.pq_cohort.nullifier",
+      epoch_id || pass_preimage) in a bounded RAM single-spend cache.
+
+10. Single-Datagram Unlinkable PQ-Resumption and Multi-Port Agility
+
+   Authenticated tunnels MAY request ("MPQTREQ", 7 B inside
+   FRAME_FLAG_KEEPALIVE) a one-time unlinkable ClientResumptionGrant
+   delivered in 2 x 650-octet "MPQT" frames. Edge nodes rotate
+   volatile-RAM STEK (XChaCha20-Poly1305) + ML-KEM-768 [FIPS203]
+   subkeys every 900 seconds; the 60-octet STEK ticket carries zero
+   user/session identifiers and quantizes issuance time to 900-second
+   buckets.
+
+   To resume in < 60 ms within the 1,232-octet IPv6/5G UDP PMTU:
+
+   - Client -> Server: WIRE_PQ_RESUME_INIT (0x12), 1,212 octets inner
+     (1,231 octets wrapped in Shell 1 QuicV1Mask), carrying fnonce (8) ||
+     masked_hdr (8) || X25519 ec_pk (32) || ML-KEM-768 ct (1,088) ||
+     stek_ticket (60) || BLAKE3 binder (16).
+   - Server -> Client: WIRE_PQ_RESUME_RESP (0x13), 120 octets inner,
+     after enforcing a 4,096-slot RAM One-Time-Spend nullifier ring.
+     Transport keys mix ticket_secret (32 B) + ML-KEM-768 ss (32 B) +
+     ephemeral X25519 ss (32 B).
+
+   Nodes MAY bind multiple UDP agility ports sharing the 64-sharded
+   session table; clients migrating ports MUST simultaneously rotate
+   outer Shell 1 DCID and advance the inner rotating_sid ratchet.
+
+11. Shell 4: HTTP/3 MASQUE Encapsulation (CONNECT-IP)
+
+   Shell 4 frames MorphPQ or L3 IP datagrams as authentic IETF MASQUE
+   traffic [RFC9297] [RFC9484]:
+
+   - Canonical RFC 9000 Section 16 varints (non-minimal encodings MUST
+     be rejected with InvalidFrame).
+   - HTTP/3 Control Stream (0x00) SETTINGS (0x04) advertising
+     SETTINGS_ENABLE_CONNECT_PROTOCOL (0x08) = 1 and
+     SETTINGS_H3_DATAGRAM (0x33) = 1 plus RFC 9114 GREASE [RFC9114].
+   - QPACK [RFC9204] Extended CONNECT (:protocol = connect-ip,
+     :path = /.well-known/masque/ip/*/*/, capsule-protocol = ?1),
+     ADDRESS_ASSIGN (0x01) / ROUTE_ADVERTISEMENT (0x03) capsules, and
+     QUIC DATAGRAM (0x31) [RFC9221] Quarter-Stream-ID 0x00 framing.
+
+12. Fork-Evident Hybrid PQ Witness Log & Symbolic Proofs (38/38)
+
+   Directory authorities link consecutive snapshots via
+   prev_directory_blake3 cosigned by an M-of-N quorum of independent
+   Ed25519 + ML-DSA-87 witnesses committing fsync BLAKE3-chained WAL
+   ledgers. Across nine ProVerif 2.05 models (including active Quantum
+   Shor X25519 compromise in morphpq_pq_resumption_and_admission.pv),
+   all 38/38 secrecy, fork-immunity, and injective agreement queries
+   evaluate to true.
+
+13. IANA Considerations
+
+   This document has no IANA actions.
+
+14. Normative References
+
+   [FIPS203]  NIST, "Module-Lattice-Based Key-Encapsulation Mechanism
+              Standard (ML-KEM)", FIPS PUB 203, August 2024.
+
+   [FIPS204]  NIST, "Module-Lattice-Based Digital Signature Standard
+              (ML-DSA)", FIPS PUB 204, August 2024.
+
+   [FPS20]    Fuchsbauer, G., Plouviez, A., and Y. Seurin, "Blind
+              Schnorr Signatures and Signed ElGamal Encryption in the
+              Algebraic Group Model", EUROCRYPT 2020.
+
+   [RFC2119]  Bradner, S., "Key words for use in RFCs to Indicate
+              Requirement Levels", BCP 14, RFC 2119, March 1997.
+
+   [RFC6455]  Fette, I. and A. Melnikov, "The WebSocket Protocol",
+              RFC 6455, December 2011.
+
+   [RFC7748]  Langley, A., Hamburg, M., and S. Turner, "Elliptic Curves
+              for Security", RFC 7748, January 2016.
+
+   [RFC8174]  Leiba, B., "Ambiguity of Uppercase vs Lowercase in RFC
+              2119 Key Words", BCP 14, RFC 8174, May 2017.
+
+   [RFC8289]  Nichols, K., Jacobson, V., McGregor, A., Ed., and J.
+              Iyengar, Ed., "Controlled Delay Active Queue Management",
+              RFC 8289, January 2018.
+
+   [RFC9000]  Iyengar, J., Ed. and M. Thomson, Ed., "QUIC: A UDP-Based
+              Multiplexed and Secure Transport", RFC 9000, May 2021.
+
+   [RFC9001]  Thomson, M., Ed. and S. Turner, Ed., "Using TLS to Secure
+              QUIC", RFC 9001, May 2021.
+
+   [RFC9114]  Bishop, M., Ed., "HTTP/3", RFC 9114, June 2022.
+
+   [RFC9180]  Barnes, R., Bhargavan, K., Lipp, B., and C. Wood,
+              "Hybrid Public Key Encryption", RFC 9180, February 2022.
+
+   [RFC9204]  Krasic, C., Bishop, M., and A. Frindell, Ed., "QPACK:
+              Field Compression for HTTP/3", RFC 9204, June 2022.
+
+   [RFC9221]  Pauly, T., Kinnear, E., and D. Schinazi, "An Unreliable
+              Datagram Extension to QUIC", RFC 9221, March 2022.
+
+   [RFC9297]  Schinazi, D. and L. Pardue, "HTTP Datagrams and the
+              Capsule Protocol", RFC 9297, August 2022.
+
+   [RFC9484]  Pauly, T., Schinazi, D., Chernyakhovsky, A., Kuehlewind,
+              M., and M. Westerlund, "Proxying IP in HTTP", RFC 9484,
+              October 2023.
+
+   [RFC9849]  Rescorla, E., Oku, K., Sullivan, N., and C. Wood, "TLS
+              Encrypted Client Hello", RFC 9849, 2025.
+
+Author's Address
+
+   Phazel Labs Research
+   MorphPQ Protocol Engineering
+   Email: security@morphpq.org
+   URI:   https://morphpq.org

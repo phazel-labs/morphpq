@@ -1,0 +1,19 @@
+[package]
+name = "morphpq-auth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+homepage.workspace = true
+description = "Zero-RSA offline-verifiable Ristretto255 Blind-Schnorr token issuance and RAM-only epoch verifier for MorphPQ v1.0"
+
+[dependencies]
+morphpq-core = { path = "../morphpq-core", version = "1.0.0-rc.1" }
+blake3.workspace = true
+curve25519-dalek = { version = "4", default-features = false, features = ["rand_core", "zeroize", "precomputed-tables"] }
+fips204.workspace = true
+rand_core.workspace = true
+subtle.workspace = true
+zeroize.workspace = true

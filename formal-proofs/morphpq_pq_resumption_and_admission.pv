@@ -1,0 +1,275 @@
+(* ========================================================================= *)
+(* MorphPQ v3.2 (Faz S & Faz T) — Quantum Shor Adversary Formal Proof        *)
+(* 1. Faz T: Post-Quantum Anonymous Cohort Admission (AUTH_MODE_PQ_COHORT    *)
+(*    = 0x05, NIST FIPS 204 ML-DSA-87 signed BLAKE3 Merkle Cohort Root +     *)
+(*    64-Byte Preimage Reveal + One-Time-Spend Nullifier). Closes the Shor   *)
+(*    token forgery boundary of morphpq_nkpq_broken_dh.pv!                   *)
+(* 2. Faz S: < 60 ms 1+1 Single-Datagram Unlinkable PQ-Resumption            *)
+(*    (1,212 B WIRE_PQ_RESUME_INIT -> 120 B WIRE_PQ_RESUME_RESP) mixing      *)
+(*    STEK ticket_secret + ephemeral ML-KEM-768 + ephemeral X25519 with      *)
+(*    volatile 15-minute subkey zeroization & 4,096-slot One-Time-Spend.     *)
+(* ========================================================================= *)
+
+free c_net: channel.
+
+type skey.
+type pkey.
+type pq_skey.
+type pq_pkey.
+type pq_ct.
+type mldsa_skey.
+type mldsa_pkey.
+type key.
+
+(* ---- Classical X25519 — COMPLETELY BROKEN BY QUANTUM SHOR ADVERSARY ---- *)
+fun dh_pk(skey): pkey.
+fun shor_break_x25519(pkey): skey
+reduc forall x: skey; shor_break_x25519(dh_pk(x)) = x.
+fun dh_broken(pkey, pkey): bitstring.
+
+(* ---- Post-Quantum KEM (ML-KEM-1024 & ML-KEM-768 — IND-CCA2) ---- *)
+fun pq_pub(pq_skey): pq_pkey.
+fun pq_encaps_ct(pq_pkey, bitstring): pq_ct.
+fun pq_encaps_ss(pq_pkey, bitstring): bitstring.
+fun pq_decaps(pq_skey, pq_ct): bitstring
+reduc forall sk: pq_skey, r: bitstring;
+    pq_decaps(sk, pq_encaps_ct(pq_pub(sk), r)) = pq_encaps_ss(pq_pub(sk), r).
+
+(* ---- Post-Quantum Signature (NIST FIPS 204 ML-DSA-87 — EUF-CMA) ---- *)
+fun mldsa87_pk(mldsa_skey): mldsa_pkey.
+fun mldsa87_sign(mldsa_skey, bitstring): bitstring.
+fun mldsa87_verify(mldsa_pkey, bitstring, bitstring): bool
+reduc forall sk: mldsa_skey, m: bitstring;
+    mldsa87_verify(mldsa87_pk(sk), m, mldsa87_sign(sk, m)) = true.
+
+(* ---- Domain-Separated BLAKE3 KDF, Merkle Tree & XChaCha20-Poly1305 ---- *)
+fun h_leaf(bitstring, bitstring, bitstring): bitstring.
+fun h_merkle(bitstring, bitstring): bitstring.
+fun h_nullifier(bitstring): bitstring.
+fun h_mix(bitstring, bitstring): bitstring.
+fun kdf_ck(bitstring, bitstring): bitstring.
+fun kdf_key(bitstring, bitstring): key.
+fun kdf_c2s(bitstring): key.
+fun kdf_s2c(bitstring): key.
+fun b3_mac(key, bitstring): bitstring.
+
+fun aead_enc(key, bitstring, bitstring): bitstring.
+fun aead_dec(key, bitstring, bitstring): bitstring
+reduc forall k: key, ad: bitstring, pt: bitstring;
+    aead_dec(k, ad, aead_enc(k, ad, pt)) = pt.
+
+const PROTO_NKPQ: bitstring.
+const PROTO_PQ_RESUME: bitstring.
+const AD_AUTH: bitstring.
+const AD_META: bitstring.
+const AD_STEK: bitstring.
+const AD_MPQT: bitstring.
+const AD_DATA_C2S: bitstring.
+const AD_DATA_S2C: bitstring.
+
+free initial_payload_c2s: bitstring [private].
+free resumed_payload_c2s: bitstring [private].
+free resumed_payload_s2c: bitstring [private].
+
+(* ---- RAM-Only One-Time-Spend Nullifier Restrictions ---- *)
+event PqCohortNullifierSpent(bitstring, pkey).
+restriction nul: bitstring, es1: pkey, es2: pkey;
+    event(PqCohortNullifierSpent(nul, es1)) && event(PqCohortNullifierSpent(nul, es2)) ==> es1 = es2.
+
+event PqResumeNullifierSpent(bitstring, pkey).
+restriction nul: bitstring, es1: pkey, es2: pkey;
+    event(PqResumeNullifierSpent(nul, es1)) && event(PqResumeNullifierSpent(nul, es2)) ==> es1 = es2.
+
+event ClientBeginsPqCohort(bitstring, pq_pkey).
+event ServerAcceptsPqCohort(bitstring, pq_pkey, key, key).
+event ClientBeginsPqResume(bitstring, pq_ct).
+event ServerAcceptsPqResume(bitstring, pq_ct, key, key).
+event ClientCompletesPqResume(bitstring, pq_ct, key, key).
+
+(* ---- 6 Security Queries (Under Full Quantum Shor X25519 Break!) ---- *)
+query attacker(initial_payload_c2s).
+query attacker(resumed_payload_c2s).
+query attacker(resumed_payload_s2c).
+query sb: bitstring, epq: pq_pkey, k1: key, k2: key;
+    inj-event(ServerAcceptsPqCohort(sb, epq, k1, k2)) ==> inj-event(ClientBeginsPqCohort(sb, epq)).
+query sb: bitstring, ct768: pq_ct, k1: key, k2: key;
+    inj-event(ClientCompletesPqResume(sb, ct768, k1, k2)) ==> inj-event(ServerAcceptsPqResume(sb, ct768, k1, k2)).
+query sb: bitstring, ct768: pq_ct, k1: key, k2: key;
+    inj-event(ServerAcceptsPqResume(sb, ct768, k1, k2)) ==> inj-event(ClientBeginsPqResume(sb, ct768)).
+
+let SubscriberProcess(
+    issuer_pk: mldsa_pkey,
+    s_x_pk: pkey,
+    s_pq_pk: pq_pkey,
+    s_bundle: bitstring,
+    leaf_salt: bitstring,
+    pass_preimage: bitstring,
+    peer_sibling_commit: bitstring,
+    cohort_root: bitstring,
+    cohort_sig: bitstring
+) =
+    if mldsa87_verify(issuer_pk, (s_bundle, cohort_root), cohort_sig) = true then
+    let my_leaf = h_leaf(s_bundle, leaf_salt, pass_preimage) in
+    if h_merkle(my_leaf, peer_sibling_commit) = cohort_root then
+    new ec_sk: skey;
+    let ec_pk = dh_pk(ec_sk) in
+    out(c_net, ec_sk); (* Quantum Shor adversary breaks all X25519 immediately *)
+    new epq_c_sk: pq_skey;
+    let epq_c_pk = pq_pub(epq_c_sk) in
+    new r_kem1: bitstring;
+    let ct_s = pq_encaps_ct(s_pq_pk, r_kem1) in
+    let ss_s = pq_encaps_ss(s_pq_pk, r_kem1) in
+    let ck1 = kdf_ck(PROTO_NKPQ, dh_broken(ec_pk, s_x_pk)) in
+    let ck2 = kdf_ck(ck1, ss_s) in
+    let k_auth = kdf_key(ck2, AD_AUTH) in
+    event ClientBeginsPqCohort(s_bundle, epq_c_pk);
+    let enc_auth = aead_enc(k_auth, s_bundle, (leaf_salt, pass_preimage, epq_c_pk)) in
+    out(c_net, (ec_pk, ct_s, enc_auth));
+
+    in(c_net, (es_pk: pkey, ct_e: pq_ct, enc_meta0: bitstring, enc_mpqt: bitstring));
+    let ss_e = pq_decaps(epq_c_sk, ct_e) in
+    let ck3 = kdf_ck(ck2, dh_broken(ec_pk, es_pk)) in
+    let ck4 = kdf_ck(ck3, ss_e) in
+    let k_meta0 = kdf_key(ck4, AD_META) in
+    let (=AD_META) = aead_dec(k_meta0, s_bundle, enc_meta0) in
+    let tx_c2s_0 = kdf_c2s(ck4) in
+    let tx_s2c_0 = kdf_s2c(ck4) in
+    out(c_net, aead_enc(tx_c2s_0, AD_DATA_C2S, initial_payload_c2s));
+
+    (* Receive in-band MPQT resumption grant (stek_ticket, ticket_secret, sub_mlkem768_ek) *)
+    let (stek_ticket: bitstring, ticket_secret: bitstring, sub_ek768: pq_pkey) =
+        aead_dec(tx_s2c_0, AD_MPQT, enc_mpqt) in
+
+    (* Faz S: 1+1 Single-Datagram Unlinkable PQ-Resumption *)
+    new ec_r_sk: skey;
+    let ec_r_pk = dh_pk(ec_r_sk) in
+    out(c_net, ec_r_sk); (* Shor breaks ephemeral X25519 on resumption too *)
+    new r_kem768: bitstring;
+    let ct768 = pq_encaps_ct(sub_ek768, r_kem768) in
+    let ss768 = pq_encaps_ss(sub_ek768, r_kem768) in
+    let tr_r1 = h_mix(PROTO_PQ_RESUME, (s_bundle, ec_r_pk, ct768, stek_ticket)) in
+    let rck1 = kdf_ck(tr_r1, ticket_secret) in
+    let rck2 = kdf_ck(rck1, ss768) in
+    let k_binder = kdf_key(rck2, PROTO_PQ_RESUME) in
+    event ClientBeginsPqResume(s_bundle, ct768);
+    let binder = b3_mac(k_binder, tr_r1) in
+    out(c_net, (ec_r_pk, ct768, stek_ticket, binder));
+
+    in(c_net, (es_r_pk: pkey, enc_meta_r: bitstring));
+    let rck3 = kdf_ck(rck2, dh_broken(ec_r_pk, es_r_pk)) in
+    let k_meta_r = kdf_key(rck3, AD_META) in
+    let (=AD_META) = aead_dec(k_meta_r, tr_r1, enc_meta_r) in
+    let rx_c2s = kdf_c2s(rck3) in
+    let rx_s2c = kdf_s2c(rck3) in
+    event ClientCompletesPqResume(s_bundle, ct768, rx_c2s, rx_s2c);
+    out(c_net, aead_enc(rx_c2s, AD_DATA_C2S, resumed_payload_c2s)).
+
+let EdgeNodeProcess(
+    issuer_pk: mldsa_pkey,
+    s_x_pk: pkey,
+    s_pq_sk: pq_skey,
+    s_bundle: bitstring,
+    stek_key: key,
+    sub_dk768: pq_skey
+) =
+    in(c_net, (cohort_root: bitstring, cohort_sig: bitstring, known_leaf_0: bitstring, known_leaf_1: bitstring));
+    if mldsa87_verify(issuer_pk, (s_bundle, cohort_root), cohort_sig) = true then
+    if h_merkle(known_leaf_0, known_leaf_1) = cohort_root then
+    in(c_net, (ec_pk: pkey, ct_s: pq_ct, enc_auth: bitstring));
+    let ss_s = pq_decaps(s_pq_sk, ct_s) in
+    let ck1 = kdf_ck(PROTO_NKPQ, dh_broken(ec_pk, s_x_pk)) in
+    let ck2 = kdf_ck(ck1, ss_s) in
+    let k_auth = kdf_key(ck2, AD_AUTH) in
+    let (rx_salt: bitstring, rx_preimage: bitstring, epq_c_pk: pq_pkey) =
+        aead_dec(k_auth, s_bundle, enc_auth) in
+    let rx_leaf = h_leaf(s_bundle, rx_salt, rx_preimage) in
+    if (rx_leaf = known_leaf_0 || rx_leaf = known_leaf_1) then
+    new es_sk: skey;
+    let es_pk = dh_pk(es_sk) in
+    out(c_net, es_sk);
+    let c_nul = h_nullifier(rx_preimage) in
+    event PqCohortNullifierSpent(c_nul, es_pk);
+
+    new r_keme: bitstring;
+    let ct_e = pq_encaps_ct(epq_c_pk, r_keme) in
+    let ss_e = pq_encaps_ss(epq_c_pk, r_keme) in
+    let ck3 = kdf_ck(ck2, dh_broken(ec_pk, es_pk)) in
+    let ck4 = kdf_ck(ck3, ss_e) in
+    let k_meta0 = kdf_key(ck4, AD_META) in
+    let tx_c2s_0 = kdf_c2s(ck4) in
+    let tx_s2c_0 = kdf_s2c(ck4) in
+    event ServerAcceptsPqCohort(s_bundle, epq_c_pk, tx_c2s_0, tx_s2c_0);
+    let enc_meta0 = aead_enc(k_meta0, s_bundle, AD_META) in
+
+    (* Mint unlinkable volatile-RAM STEK ticket + ML-KEM-768 subkey grant *)
+    new ticket_seed: bitstring;
+    let ticket_secret = h_mix(AD_STEK, ticket_seed) in
+    let stek_ticket = aead_enc(stek_key, AD_STEK, ticket_seed) in
+    let enc_mpqt = aead_enc(tx_s2c_0, AD_MPQT, (stek_ticket, ticket_secret, pq_pub(sub_dk768))) in
+    out(c_net, (es_pk, ct_e, enc_meta0, enc_mpqt)).
+
+let EdgeNodeResumptionResponder(
+    s_bundle: bitstring,
+    stek_key: key,
+    sub_dk768: pq_skey
+) =
+    in(c_net, (ec_r_pk: pkey, ct768: pq_ct, rx_stek: bitstring, rx_binder: bitstring));
+    let rx_seed = aead_dec(stek_key, AD_STEK, rx_stek) in
+    let rx_tsec = h_mix(AD_STEK, rx_seed) in
+    let ss768 = pq_decaps(sub_dk768, ct768) in
+    let tr_r1 = h_mix(PROTO_PQ_RESUME, (s_bundle, ec_r_pk, ct768, rx_stek)) in
+    let rck1 = kdf_ck(tr_r1, rx_tsec) in
+    let rck2 = kdf_ck(rck1, ss768) in
+    let k_binder = kdf_key(rck2, PROTO_PQ_RESUME) in
+    if rx_binder = b3_mac(k_binder, tr_r1) then
+    new es_r_sk: skey;
+    let es_r_pk = dh_pk(es_r_sk) in
+    out(c_net, es_r_sk);
+    let r_nul = h_nullifier(rx_seed) in
+    event PqResumeNullifierSpent(r_nul, es_r_pk);
+
+    let rck3 = kdf_ck(rck2, dh_broken(ec_r_pk, es_r_pk)) in
+    let k_meta_r = kdf_key(rck3, AD_META) in
+    let rx_c2s = kdf_c2s(rck3) in
+    let rx_s2c = kdf_s2c(rck3) in
+    event ServerAcceptsPqResume(s_bundle, ct768, rx_c2s, rx_s2c);
+    out(c_net, (es_r_pk, aead_enc(k_meta_r, tr_r1, AD_META)));
+    out(c_net, aead_enc(rx_s2c, AD_DATA_S2C, resumed_payload_s2c)).
+
+let CohortAndSubscriber(
+    issuer_sk: mldsa_skey,
+    issuer_pk: mldsa_pkey,
+    s_x_pk: pkey,
+    s_pq_pk: pq_pkey,
+    s_bundle: bitstring
+) =
+    new salt0: bitstring;
+    new preimage0: bitstring;
+    let leaf0 = h_leaf(s_bundle, salt0, preimage0) in
+    new salt1: bitstring;
+    new preimage1: bitstring;
+    let leaf1 = h_leaf(s_bundle, salt1, preimage1) in
+    let cohort_root = h_merkle(leaf0, leaf1) in
+    let cohort_sig = mldsa87_sign(issuer_sk, (s_bundle, cohort_root)) in
+    out(c_net, (cohort_root, cohort_sig, leaf0, leaf1));
+    SubscriberProcess(issuer_pk, s_x_pk, s_pq_pk, s_bundle, salt0, preimage0, leaf1, cohort_root, cohort_sig).
+
+process
+    new issuer_sk: mldsa_skey;
+    let issuer_pk = mldsa87_pk(issuer_sk) in
+    new s_x_sk: skey;
+    let s_x_pk = dh_pk(s_x_sk) in
+    new s_pq_sk: pq_skey;
+    let s_pq_pk = pq_pub(s_pq_sk) in
+    let s_bundle = (s_x_pk, s_pq_pk) in
+    out(c_net, (issuer_pk, s_x_sk, s_bundle));
+
+    new stek_key: key;
+    new sub_dk768: pq_skey;
+    out(c_net, pq_pub(sub_dk768));
+
+    ( (!CohortAndSubscriber(issuer_sk, issuer_pk, s_x_pk, s_pq_pk, s_bundle))
+    | (!EdgeNodeProcess(issuer_pk, s_x_pk, s_pq_sk, s_bundle, stek_key, sub_dk768))
+    | (!EdgeNodeResumptionResponder(s_bundle, stek_key, sub_dk768))
+    | (phase 1; out(c_net, s_pq_sk)) )
+

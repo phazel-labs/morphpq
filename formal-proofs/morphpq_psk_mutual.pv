@@ -1,0 +1,206 @@
+(* ========================================================================= *)
+(* MorphPQ-NKpq + Mutual Direct-PSK (`0x03`, Noise `psk2`) — ProVerif Model  *)
+(* Proves that when `AUTH_MODE_DIRECT_PSK_MUTUAL (0x03)` mixes `psk` into    *)
+(* the handshake chaining key `ck` AND binds `h3_auth_binding` over          *)
+(* `(h3, client_ts, morph_caps, client_sender_idx, ec_pq_pk)`, BOTH payload  *)
+(* confidentiality AND mutual injective authentication survive ACTIVE        *)
+(* PHASE-0 SERVER STATIC KEY COMPROMISE (`s_x_sk`, `s_pq_sk` leaked upfront!)*)
+(* ========================================================================= *)
+
+free c_net: channel.
+
+type skey.
+type pkey.
+type pq_skey.
+type pq_pkey.
+type pq_ct.
+type key.
+type psk_key.
+
+(* ---- Classical Diffie-Hellman (X25519) ---- *)
+fun dh_pk(skey): pkey.
+fun dh(skey, pkey): bitstring.
+equation forall a: skey, b: skey; dh(a, dh_pk(b)) = dh(b, dh_pk(a)).
+
+(* ---- Post-Quantum KEM (ML-KEM-1024 — IND-CCA2) ---- *)
+fun pq_pub(pq_skey): pq_pkey.
+fun pq_encaps_ct(pq_pkey, bitstring): pq_ct.
+fun pq_encaps_ss(pq_pkey, bitstring): bitstring.
+fun pq_decaps(pq_skey, pq_ct): bitstring
+reduc forall sk: pq_skey, r: bitstring;
+    pq_decaps(sk, pq_encaps_ct(pq_pub(sk), r)) = pq_encaps_ss(pq_pub(sk), r).
+
+(* ---- Domain-Separated BLAKE3 KDF, Transcript & Keyed PSK MAC ---- *)
+fun ct_to_bs(pq_ct): bitstring [typeConverter].
+fun pk_to_bs(pkey): bitstring [typeConverter].
+fun pqpk_to_bs(pq_pkey): bitstring [typeConverter].
+fun psk_to_bs(psk_key): bitstring [typeConverter].
+fun h_mix(bitstring, bitstring): bitstring.
+fun kdf_ck(bitstring, bitstring): bitstring.
+fun kdf_key(bitstring, bitstring): key.
+fun kdf_c2s(bitstring): key.
+fun kdf_s2c(bitstring): key.
+fun b3_mac(bitstring, bitstring): bitstring.
+fun compute_direct_psk_tag(psk_key, bitstring): bitstring.
+
+(* ---- AEAD (XChaCha20-Poly1305) ---- *)
+fun aead_enc(key, bitstring, bitstring): bitstring.
+fun aead_dec(key, bitstring, bitstring): bitstring
+reduc forall k: key, ad: bitstring, pt: bitstring;
+    aead_dec(k, ad, aead_enc(k, ad, pt)) = pt.
+
+const PROTO_ID: bitstring.
+const CLIENT_HELLO_PREFIX: bitstring.
+const SERVER_HELLO_PREFIX: bitstring.
+const TAG_AUTH_PSK_MUTUAL: bitstring.
+const TAG_META: bitstring.
+
+free payload_c2s: bitstring [private].
+free payload_s2c: bitstring [private].
+
+(* ---- Rotating RAM-Only `h3_auth_binding` Anti-Replay Cache (`UNIF-04`) ---- *)
+event PskBindingConsumed(bitstring, pkey).
+restriction h3b: bitstring, es1: pkey, es2: pkey;
+    event(PskBindingConsumed(h3b, es1)) && event(PskBindingConsumed(h3b, es2)) ==> es1 = es2.
+
+event ClientBegins(pkey, pq_pkey, bitstring).
+event ServerAccepts(pkey, pq_pkey, bitstring, key, key).
+event ClientCompletes(pkey, pq_pkey, bitstring, key, key).
+
+(* ========================================================================= *)
+(* Security Queries (All evaluated under ACTIVE PHASE-0 `s_x_sk`/`s_pq_sk`!) *)
+(* ========================================================================= *)
+query attacker(payload_c2s).
+query attacker(payload_s2c).
+
+query sx: pkey, spq: pq_pkey, hid: bitstring, kc: key, ks: key;
+    inj-event(ClientCompletes(sx, spq, hid, kc, ks)) ==>
+    inj-event(ServerAccepts(sx, spq, hid, kc, ks)).
+
+query sx: pkey, spq: pq_pkey, hid: bitstring, kc: key, ks: key;
+    inj-event(ServerAccepts(sx, spq, hid, kc, ks)) ==>
+    inj-event(ClientBegins(sx, spq, hid)).
+
+let Client(s_x_pk: pkey, s_pq_pk: pq_pkey, psk: psk_key) =
+    new hid: bitstring;
+    new client_meta_nonce: bitstring;
+    new ec_sk: skey;
+    let ec_pk = dh_pk(ec_sk) in
+    new ec_pq_sk: pq_skey;
+    let ec_pq_pk = pq_pub(ec_pq_sk) in
+    new pq_rand_s: bitstring;
+    let ct_pq_s = pq_encaps_ct(s_pq_pk, pq_rand_s) in
+    let ss_pq_s = pq_encaps_ss(s_pq_pk, pq_rand_s) in
+    let ss_es = dh(ec_sk, s_x_pk) in
+
+    let s_bundle = (s_x_pk, s_pq_pk) in
+    let h1 = h_mix(PROTO_ID, s_bundle) in
+    let h1_p = h_mix(h1, CLIENT_HELLO_PREFIX) in
+    let h2 = h_mix(h1_p, (hid, ec_pk)) in
+    let ck1 = kdf_ck(PROTO_ID, ss_es) in
+    let h3 = h_mix(h2, ct_to_bs(ct_pq_s)) in
+    let ck2 = kdf_ck(ck1, ss_pq_s) in
+    let k2  = kdf_key(ck1, ss_pq_s) in
+
+    let h3_binding = h_mix(h3, (client_meta_nonce, pqpk_to_bs(ec_pq_pk))) in
+    let psk_tag = compute_direct_psk_tag(psk, h3_binding) in
+    let enc_auth_epq = aead_enc(k2, h3, (TAG_AUTH_PSK_MUTUAL, client_meta_nonce, psk_tag, ec_pq_pk)) in
+    let h4 = h_mix(h3, enc_auth_epq) in
+    (* Noise psk2 chaining-key mix (`AUTH_MODE_DIRECT_PSK_MUTUAL = 0x03`) *)
+    let ck_psk = kdf_ck(ck2, psk_to_bs(psk)) in
+    let mac1 = b3_mac(s_bundle, (CLIENT_HELLO_PREFIX, hid, ec_pk, ct_pq_s, enc_auth_epq)) in
+
+    event ClientBegins(s_x_pk, s_pq_pk, hid);
+    out(c_net, (CLIENT_HELLO_PREFIX, hid, ec_pk, ct_pq_s, enc_auth_epq, mac1));
+
+    in(c_net, (=SERVER_HELLO_PREFIX, =hid, es_pk: pkey, ct_pq_e: pq_ct, enc_meta: bitstring, smac1: bitstring));
+    if smac1 = b3_mac(s_bundle, (SERVER_HELLO_PREFIX, hid, es_pk, ct_pq_e, enc_meta)) then
+    let h4_p = h_mix(h4, SERVER_HELLO_PREFIX) in
+    let h5 = h_mix(h4_p, pk_to_bs(es_pk)) in
+    let ss_ee = dh(ec_sk, es_pk) in
+    let ck3 = kdf_ck(ck_psk, ss_ee) in
+    let h6 = h_mix(h5, ct_to_bs(ct_pq_e)) in
+    let ss_pq_e = pq_decaps(ec_pq_sk, ct_pq_e) in
+    let ck4 = kdf_ck(ck3, ss_pq_e) in
+    let k4  = kdf_key(ck3, ss_pq_e) in
+    let (=TAG_META, sid: bitstring) = aead_dec(k4, h6, enc_meta) in
+    let h7 = h_mix(h6, enc_meta) in
+
+    let tx_c2s = kdf_c2s((ck4, h7)) in
+    let tx_s2c = kdf_s2c((ck4, h7)) in
+    event ClientCompletes(s_x_pk, s_pq_pk, hid, tx_c2s, tx_s2c);
+
+    out(c_net, aead_enc(tx_c2s, sid, payload_c2s));
+    in(c_net, ct_in: bitstring);
+    let pt_s2c = aead_dec(tx_s2c, sid, ct_in) in
+    0.
+
+let Server(s_x_sk: skey, s_pq_sk: pq_skey, psk: psk_key) =
+    let s_x_pk = dh_pk(s_x_sk) in
+    let s_pq_pk = pq_pub(s_pq_sk) in
+    let s_bundle = (s_x_pk, s_pq_pk) in
+
+    in(c_net, (=CLIENT_HELLO_PREFIX, hid: bitstring, ec_pk: pkey, ct_pq_s: pq_ct, enc_auth_epq: bitstring, mac1: bitstring));
+    if mac1 = b3_mac(s_bundle, (CLIENT_HELLO_PREFIX, hid, ec_pk, ct_pq_s, enc_auth_epq)) then
+
+    let ss_es = dh(s_x_sk, ec_pk) in
+    let ss_pq_s = pq_decaps(s_pq_sk, ct_pq_s) in
+
+    let h1 = h_mix(PROTO_ID, s_bundle) in
+    let h1_p = h_mix(h1, CLIENT_HELLO_PREFIX) in
+    let h2 = h_mix(h1_p, (hid, ec_pk)) in
+    let ck1 = kdf_ck(PROTO_ID, ss_es) in
+    let h3 = h_mix(h2, ct_to_bs(ct_pq_s)) in
+    let ck2 = kdf_ck(ck1, ss_pq_s) in
+    let k2  = kdf_key(ck1, ss_pq_s) in
+
+    let (=TAG_AUTH_PSK_MUTUAL, client_meta_nonce: bitstring, psk_tag: bitstring, ec_pq_pk: pq_pkey) = aead_dec(k2, h3, enc_auth_epq) in
+    let h3_binding = h_mix(h3, (client_meta_nonce, pqpk_to_bs(ec_pq_pk))) in
+    if psk_tag = compute_direct_psk_tag(psk, h3_binding) then
+    let h4 = h_mix(h3, enc_auth_epq) in
+    let ck_psk = kdf_ck(ck2, psk_to_bs(psk)) in
+
+    new es_sk: skey;
+    let es_pk = dh_pk(es_sk) in
+    event PskBindingConsumed(h3_binding, es_pk);
+    new pq_rand_e: bitstring;
+    let ct_pq_e = pq_encaps_ct(ec_pq_pk, pq_rand_e) in
+    let ss_pq_e = pq_encaps_ss(ec_pq_pk, pq_rand_e) in
+    new sid: bitstring;
+
+    let h4_p = h_mix(h4, SERVER_HELLO_PREFIX) in
+    let h5 = h_mix(h4_p, pk_to_bs(es_pk)) in
+    let ss_ee = dh(es_sk, ec_pk) in
+    let ck3 = kdf_ck(ck_psk, ss_ee) in
+    let h6 = h_mix(h5, ct_to_bs(ct_pq_e)) in
+    let ck4 = kdf_ck(ck3, ss_pq_e) in
+    let k4  = kdf_key(ck3, ss_pq_e) in
+
+    let enc_meta = aead_enc(k4, h6, (TAG_META, sid)) in
+    let h7 = h_mix(h6, enc_meta) in
+    let tx_c2s = kdf_c2s((ck4, h7)) in
+    let tx_s2c = kdf_s2c((ck4, h7)) in
+
+    event ServerAccepts(s_x_pk, s_pq_pk, hid, tx_c2s, tx_s2c);
+    let smac1 = b3_mac(s_bundle, (SERVER_HELLO_PREFIX, hid, es_pk, ct_pq_e, enc_meta)) in
+    out(c_net, (SERVER_HELLO_PREFIX, hid, es_pk, ct_pq_e, enc_meta, smac1));
+
+    in(c_net, ct_in: bitstring);
+    let pt_c2s = aead_dec(tx_c2s, sid, ct_in) in
+    out(c_net, aead_enc(tx_s2c, sid, payload_s2c));
+    0.
+
+process
+    new s_x_sk: skey;
+    new s_pq_sk: pq_skey;
+    new psk: psk_key;
+    let s_x_pk = dh_pk(s_x_sk) in
+    let s_pq_pk = pq_pub(s_pq_sk) in
+
+    (* ACTIVE PHASE-0 COMPROMISE: Leak server static X25519 + ML-KEM-1024 private keys upfront! *)
+    out(c_net, (s_x_pk, s_pq_pk, s_x_sk, s_pq_sk));
+
+    (
+      (!Client(s_x_pk, s_pq_pk, psk)) |
+      (!Server(s_x_sk, s_pq_sk, psk))
+    )

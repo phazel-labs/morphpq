@@ -1,0 +1,30 @@
+﻿[package]
+name = "morphpq-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Async reference node, client, keygen, and localhost benchmark CLI for MorphPQ v1.0"
+
+[features]
+default = []
+
+[dependencies]
+morphpq-core = { version = "1.0.0-rc.1", path = "../morphpq-core" }
+morphpq-auth = { version = "1.0.0-rc.1", path = "../morphpq-auth" }
+morphpq-wire = { version = "1.0.0-rc.1", path = "../morphpq-wire" }
+blake3.workspace = true
+rand_core.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
+subtle.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tun-rs = { version = "2", features = ["async"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("commercial-oem-gate", "commercial-oem-gate-test"))'] }

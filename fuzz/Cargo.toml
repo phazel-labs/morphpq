@@ -1,0 +1,53 @@
+[package]
+name = "morphpq-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rand_core = { version = "0.6", default-features = false }
+morphpq-core = { path = "../crates/morphpq-core" }
+morphpq-auth = { path = "../crates/morphpq-auth" }
+morphpq-wire = { path = "../crates/morphpq-wire" }
+
+[[bin]]
+name = "fuzz_reassembly_ring"
+path = "fuzz_targets/fuzz_reassembly_ring.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_shell1_quic"
+path = "fuzz_targets/fuzz_shell1_quic.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_shell2_tls13"
+path = "fuzz_targets/fuzz_shell2_tls13.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_shell3_wss"
+path = "fuzz_targets/fuzz_shell3_wss.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_core_and_auth"
+path = "fuzz_targets/fuzz_core_and_auth.rs"
+test = false
+doc = false
+bench = false

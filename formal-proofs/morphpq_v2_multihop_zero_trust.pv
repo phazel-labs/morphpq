@@ -1,0 +1,262 @@
+(* ========================================================================= *)
+(* MorphPQ v2.0 — MorphPQ-Relay Zero-Trust Multi-Hop (`Faz C.2`, `[DISC-42]`) *)
+(* Proves Confidentiality, Injective Client <-> Exit Auth, and Dual `0x04`   *)
+(* Node-Bound Blind Token Isolation EVEN WHEN ENTRY NODE IS COMPROMISED      *)
+(* BY THE ATTACKER IN PHASE 0 AND EXIT STATIC KEYS LEAK IN PHASE 1!          *)
+(* ========================================================================= *)
+
+free c_net: channel.
+
+type skey.
+type pkey.
+type pq_skey.
+type pq_pkey.
+type pq_ct.
+type key.
+type token.
+type blind_req.
+type blind_resp.
+
+(* ---- Single Commutative Diffie-Hellman Theory (`[DISC-42]` instant Linear part) ---- *)
+fun dh_pk(skey): pkey.
+fun dh(skey, pkey): bitstring.
+equation forall a: skey, b: skey; dh(a, dh_pk(b)) = dh(b, dh_pk(a)).
+
+(* ---- Post-Quantum KEM (ML-KEM-1024 — IND-CCA2) ---- *)
+fun pq_pub(pq_skey): pq_pkey.
+fun pq_encaps_ct(pq_pkey, bitstring): pq_ct.
+fun pq_encaps_ss(pq_pkey, bitstring): bitstring.
+fun pq_decaps(pq_skey, pq_ct): bitstring
+reduc forall sk: pq_skey, r: bitstring;
+    pq_decaps(sk, pq_encaps_ct(pq_pub(sk), r)) = pq_encaps_ss(pq_pub(sk), r).
+
+(* ---- Domain-Separated BLAKE3 KDF & Hash ---- *)
+fun ct_to_bs(pq_ct): bitstring [typeConverter].
+fun pk_to_bs(pkey): bitstring [typeConverter].
+fun h_mix(bitstring, bitstring): bitstring.
+fun kdf_ck(bitstring, bitstring): bitstring.
+fun kdf_key(bitstring, bitstring): key.
+fun kdf_c2s(bitstring): key.
+fun kdf_s2c(bitstring): key.
+fun b3_mac(bitstring, bitstring): bitstring.
+
+(* ---- AEAD (XChaCha20-Poly1305) ---- *)
+fun aead_enc(key, bitstring, bitstring): bitstring.
+fun aead_dec(key, bitstring, bitstring): bitstring
+reduc forall k: key, ad: bitstring, pt: bitstring;
+    aead_dec(k, ad, aead_enc(k, ad, pt)) = pt.
+
+(* ---- Target-Server Bound Blind Token (`0x04`, bound to BLAKE3(S_bundle)) ---- *)
+fun voprf_pk(skey): pkey.
+fun voprf_bound_blind(bitstring, bitstring, bitstring): blind_req.
+fun voprf_eval(skey, blind_req): blind_resp.
+fun voprf_unblind(bitstring, bitstring, blind_resp): token.
+fun voprf_bound_verify(pkey, bitstring, token): bool
+reduc forall isk: skey, t: bitstring, sb: bitstring, r: bitstring;
+    voprf_bound_verify(
+        voprf_pk(isk),
+        sb,
+        voprf_unblind(sb, r, voprf_eval(isk, voprf_bound_blind(t, sb, r)))
+    ) = true.
+
+const PROTO_ID: bitstring.
+const CLIENT_HELLO_PREFIX: bitstring.
+const SERVER_HELLO_PREFIX: bitstring.
+const MPR1_MAGIC: bitstring.
+const TAG_AUTH: bitstring.
+const TAG_META: bitstring.
+
+free inner_exit_payload_c2s: bitstring [private].
+free inner_exit_payload_s2c: bitstring [private].
+
+event ExitTokenRedeemed(token, pkey).
+restriction t: token, es1: pkey, es2: pkey;
+    event(ExitTokenRedeemed(t, es1)) && event(ExitTokenRedeemed(t, es2)) ==> es1 = es2.
+
+event EntryTokenMinted(token).
+event ClientBeginsExit(pkey, pq_pkey, bitstring).
+event ExitServerAccepts(pkey, pq_pkey, bitstring, key, key).
+event ClientCompletesExit(pkey, pq_pkey, bitstring, key, key).
+
+(* ========================================================================= *)
+(* Security Queries (5/5)                                                    *)
+(* ========================================================================= *)
+
+query attacker(inner_exit_payload_c2s).
+query attacker(inner_exit_payload_s2c).
+
+query ex_x: pkey, ex_pq: pq_pkey, hid: bitstring, kc: key, ks: key;
+    inj-event(ClientCompletesExit(ex_x, ex_pq, hid, kc, ks)) ==>
+    inj-event(ExitServerAccepts(ex_x, ex_pq, hid, kc, ks)).
+
+query ex_x: pkey, ex_pq: pq_pkey, hid: bitstring, kc: key, ks: key;
+    inj-event(ExitServerAccepts(ex_x, ex_pq, hid, kc, ks)) ==>
+    inj-event(ClientBeginsExit(ex_x, ex_pq, hid)).
+
+query tok: token, es: pkey;
+    event(EntryTokenMinted(tok)) && event(ExitTokenRedeemed(tok, es)).
+
+(* ========================================================================= *)
+(* Multi-Hop Client (`connect_multihop`: Compromised Outer Entry + Exit)     *)
+(* ========================================================================= *)
+let MultiHopClient(
+    entry_x_pk: pkey,
+    entry_pq_pk: pq_pkey,
+    exit_x_pk: pkey,
+    exit_pq_pk: pq_pkey,
+    issuer_sk: skey
+) =
+    let entry_bundle = (entry_x_pk, entry_pq_pk) in
+    let exit_bundle  = (exit_x_pk, exit_pq_pk) in
+
+    new t_en: bitstring;
+    new r_en: bitstring;
+    let tok_entry = voprf_unblind(
+        entry_bundle,
+        r_en,
+        voprf_eval(issuer_sk, voprf_bound_blind(t_en, entry_bundle, r_en))
+    ) in
+    event EntryTokenMinted(tok_entry);
+
+    new t_ex: bitstring;
+    new r_ex: bitstring;
+    let tok_exit = voprf_unblind(
+        exit_bundle,
+        r_ex,
+        voprf_eval(issuer_sk, voprf_bound_blind(t_ex, exit_bundle, r_ex))
+    ) in
+
+    (* 1. Outer Hop to Phase-0 Compromised Entry (delivers tok_entry to Entry) *)
+    new oec_sk: skey;
+    let oec_pk = dh_pk(oec_sk) in
+    new opq_r: bitstring;
+    let oct_s = pq_encaps_ct(entry_pq_pk, opq_r) in
+    let oss_s = pq_encaps_ss(entry_pq_pk, opq_r) in
+    let ock = kdf_ck(kdf_ck(PROTO_ID, dh(oec_sk, entry_x_pk)), oss_s) in
+    let out_c2s = kdf_c2s(ock) in
+    let out_s2c = kdf_s2c(ock) in
+    new osid: bitstring;
+    out(c_net, (oec_pk, oct_s, aead_enc(out_c2s, osid, (TAG_AUTH, tok_entry, osid))));
+
+    (* 2. Full 4-KEM `NKpq` Inner Handshake (`Client <-> Honest Exit`) inside MPR1 capsules *)
+    new ihid: bitstring;
+    new iec_sk: skey;
+    let iec_pk = dh_pk(iec_sk) in
+    new iec_pq_sk: pq_skey;
+    let iec_pq_pk = pq_pub(iec_pq_sk) in
+    new ipq_r: bitstring;
+    let ict_s = pq_encaps_ct(exit_pq_pk, ipq_r) in
+    let iss_s = pq_encaps_ss(exit_pq_pk, ipq_r) in
+    let iss_x = dh(iec_sk, exit_x_pk) in
+
+    let ih1 = h_mix(PROTO_ID, exit_bundle) in
+    let ih2 = h_mix(h_mix(ih1, CLIENT_HELLO_PREFIX), (ihid, iec_pk)) in
+    let ick1 = kdf_ck(PROTO_ID, iss_x) in
+    let ih3 = h_mix(ih2, ct_to_bs(ict_s)) in
+    let ick2 = kdf_ck(ick1, iss_s) in
+    let ik2  = kdf_key(ick1, iss_s) in
+    let ienc_auth = aead_enc(ik2, ih3, (TAG_AUTH, tok_exit, iec_pq_pk)) in
+    let ih4 = h_mix(ih3, ienc_auth) in
+    let imac1 = b3_mac(exit_bundle, (CLIENT_HELLO_PREFIX, ihid, iec_pk, ict_s, ienc_auth)) in
+    let inner_ch = (CLIENT_HELLO_PREFIX, ihid, iec_pk, ict_s, ienc_auth, imac1) in
+
+    event ClientBeginsExit(exit_x_pk, exit_pq_pk, ihid);
+    out(c_net, aead_enc(out_c2s, osid, (MPR1_MAGIC, exit_bundle, inner_ch)));
+
+    in(c_net, outer_sh_ct: bitstring);
+    let (=MPR1_MAGIC, =exit_bundle, inner_sh_raw: bitstring) =
+        aead_dec(out_s2c, osid, outer_sh_ct) in
+    let (=SERVER_HELLO_PREFIX, =ihid, ies_pk: pkey, ict_e: pq_ct, ienc_meta: bitstring, ismac1: bitstring) =
+        inner_sh_raw in
+    if ismac1 = b3_mac(exit_bundle, (SERVER_HELLO_PREFIX, ihid, ies_pk, ict_e, ienc_meta)) then
+    let ih5 = h_mix(h_mix(ih4, SERVER_HELLO_PREFIX), pk_to_bs(ies_pk)) in
+    let ick3 = kdf_ck(ick2, dh(iec_sk, ies_pk)) in
+    let ih6 = h_mix(ih5, ct_to_bs(ict_e)) in
+    let iss_e = pq_decaps(iec_pq_sk, ict_e) in
+    let ick4 = kdf_ck(ick3, iss_e) in
+    let ik4  = kdf_key(ick3, iss_e) in
+    let (=TAG_META, isid: bitstring) = aead_dec(ik4, ih6, ienc_meta) in
+    let ih7 = h_mix(ih6, ienc_meta) in
+    let in_c2s = kdf_c2s((ick4, ih7)) in
+    let in_s2c = kdf_s2c((ick4, ih7)) in
+
+    event ClientCompletesExit(exit_x_pk, exit_pq_pk, ihid, in_c2s, in_s2c);
+
+    let inner_ct = aead_enc(in_c2s, isid, inner_exit_payload_c2s) in
+    out(c_net, aead_enc(out_c2s, osid, (MPR1_MAGIC, exit_bundle, inner_ct)));
+
+    in(c_net, outer_dl_ct: bitstring);
+    let (=MPR1_MAGIC, =exit_bundle, inner_dl_ct: bitstring) = aead_dec(out_s2c, osid, outer_dl_ct) in
+    let pt_inner_dl = aead_dec(in_s2c, isid, inner_dl_ct) in
+    0.
+
+(* ========================================================================= *)
+(* Honest Exit Node (`ServerMode::Tun` + `require_node_bound(true)`)         *)
+(* ========================================================================= *)
+let HonestExitServer(exit_x_sk: skey, exit_pq_sk: pq_skey, issuer_pk: pkey) =
+    let exit_x_pk = dh_pk(exit_x_sk) in
+    let exit_pq_pk = pq_pub(exit_pq_sk) in
+    let exit_bundle = (exit_x_pk, exit_pq_pk) in
+
+    in(c_net, (=CLIENT_HELLO_PREFIX, ihid: bitstring, iec_pk: pkey, ict_s: pq_ct, ienc_auth: bitstring, imac1: bitstring));
+    if imac1 = b3_mac(exit_bundle, (CLIENT_HELLO_PREFIX, ihid, iec_pk, ict_s, ienc_auth)) then
+    let iss_x = dh(exit_x_sk, iec_pk) in
+    let iss_s = pq_decaps(exit_pq_sk, ict_s) in
+
+    let ih1 = h_mix(PROTO_ID, exit_bundle) in
+    let ih2 = h_mix(h_mix(ih1, CLIENT_HELLO_PREFIX), (ihid, iec_pk)) in
+    let ick1 = kdf_ck(PROTO_ID, iss_x) in
+    let ih3 = h_mix(ih2, ct_to_bs(ict_s)) in
+    let ick2 = kdf_ck(ick1, iss_s) in
+    let ik2  = kdf_key(ick1, iss_s) in
+
+    let (=TAG_AUTH, tok: token, iec_pq_pk: pq_pkey) = aead_dec(ik2, ih3, ienc_auth) in
+    if voprf_bound_verify(issuer_pk, exit_bundle, tok) = true then
+    let ih4 = h_mix(ih3, ienc_auth) in
+
+    new ies_sk: skey;
+    let ies_pk = dh_pk(ies_sk) in
+    event ExitTokenRedeemed(tok, ies_pk);
+    new ipq_re: bitstring;
+    let ict_e = pq_encaps_ct(iec_pq_pk, ipq_re) in
+    let iss_e = pq_encaps_ss(iec_pq_pk, ipq_re) in
+    new isid: bitstring;
+
+    let ih5 = h_mix(h_mix(ih4, SERVER_HELLO_PREFIX), pk_to_bs(ies_pk)) in
+    let ick3 = kdf_ck(ick2, dh(ies_sk, iec_pk)) in
+    let ih6 = h_mix(ih5, ct_to_bs(ict_e)) in
+    let ick4 = kdf_ck(ick3, iss_e) in
+    let ik4  = kdf_key(ick3, iss_e) in
+    let ienc_meta = aead_enc(ik4, ih6, (TAG_META, isid)) in
+    let ih7 = h_mix(ih6, ienc_meta) in
+    let in_c2s = kdf_c2s((ick4, ih7)) in
+    let in_s2c = kdf_s2c((ick4, ih7)) in
+
+    event ExitServerAccepts(exit_x_pk, exit_pq_pk, ihid, in_c2s, in_s2c);
+    let ismac1 = b3_mac(exit_bundle, (SERVER_HELLO_PREFIX, ihid, ies_pk, ict_e, ienc_meta)) in
+    out(c_net, (SERVER_HELLO_PREFIX, ihid, ies_pk, ict_e, ienc_meta, ismac1));
+
+    in(c_net, inner_ct_in: bitstring);
+    let pt_inner_up = aead_dec(in_c2s, isid, inner_ct_in) in
+    out(c_net, aead_enc(in_s2c, isid, inner_exit_payload_s2c));
+    0.
+
+process
+    new entry_x_sk: skey;
+    new entry_pq_sk: pq_skey;
+    new exit_x_sk: skey;
+    new exit_pq_sk: pq_skey;
+    new issuer_sk: skey;
+    let entry_x_pk = dh_pk(entry_x_sk) in
+    let entry_pq_pk = pq_pub(entry_pq_sk) in
+    let exit_x_pk = dh_pk(exit_x_sk) in
+    let exit_pq_pk = pq_pub(exit_pq_sk) in
+    let issuer_pk = voprf_pk(issuer_sk) in
+
+    out(c_net, (entry_x_pk, entry_pq_pk, entry_x_sk, entry_pq_sk, exit_x_pk, exit_pq_pk, issuer_pk));
+
+    (
+      (!MultiHopClient(entry_x_pk, entry_pq_pk, exit_x_pk, exit_pq_pk, issuer_sk)) |
+      (!HonestExitServer(exit_x_sk, exit_pq_sk, issuer_pk)) |
+      (phase 1; out(c_net, (exit_x_sk, exit_pq_sk)))
+    )

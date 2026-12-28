@@ -1,0 +1,115 @@
+﻿name: MorphPQ FOSS Verification CI
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  zero-rsa-and-unsafe-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Enforce Zero RSA & Zero Hand-Written Unsafe Policy
+        run: |
+          if grep -iE '(^|\s)rsa\b|pkcs1|openssl' Cargo.toml crates/*/Cargo.toml; then
+            echo "ERROR: Prohibited RSA/OpenSSL dependency detected in Cargo.toml!"
+            exit 1
+          fi
+          if [ -f "Cargo.lock" ] && grep -iE 'name = "(rsa|pkcs1|pkcs8|openssl|openssl-sys|rustls-rsa|morphpq-gate)"' Cargo.lock; then
+            echo "ERROR: Prohibited RSA/OpenSSL/proprietary crate detected in Cargo.lock!"
+            exit 1
+          fi
+          if grep -E 'morphpq-(vault|msg|chain|auth|wire|cli|ffi|gate)' crates/morphpq-core/Cargo.toml; then
+            echo "ERROR: morphpq-core must not depend on upper-layer or extension crates!"
+            exit 1
+          fi
+          for f in \
+            crates/morphpq-core/src/lib.rs \
+            crates/morphpq-auth/src/lib.rs \
+            crates/morphpq-wire/src/lib.rs \
+            crates/morphpq-cli/src/lib.rs \
+            crates/morphpq-cli/src/main.rs \
+            crates/morphpq-ffi/src/bin/uniffi-bindgen.rs; do
+            grep -q 'forbid(unsafe_code)' "$f" || { echo "ERROR: Missing #![forbid(unsafe_code)] in $f"; exit 1; }
+          done
+          grep -q 'deny(unsafe_code)' crates/morphpq-ffi/src/lib.rs || { echo "ERROR: Missing #![deny(unsafe_code)] in morphpq-ffi"; exit 1; }
+          if grep -REn '\bunsafe\s*(\{|fn\b|impl\b|trait\b)' crates/*/src crates/*/tests; then
+            echo "ERROR: Hand-written unsafe code detected!"
+            exit 1
+          fi
+
+  rust-5crate-tests-and-clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - name: Run 5-Crate FOSS Unit & Integration Tests (Zero Warnings)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: |
+          cargo test --locked --workspace
+      - name: Run Workspace Clippy & no_std + wasm32 Verification
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo check --locked -p morphpq-core --no-default-features
+          cargo check --locked -p morphpq-core --target wasm32-unknown-unknown --no-default-features
+
+  proverif-formal-proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build SHA256-Pinned ProVerif 2.05 & Verify All 9 Formal Models (38/38 Theorems)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ocaml
+          curl -fsSL https://bblanche.gitlabpages.inria.fr/proverif/proverif2.05.tar.gz -o /tmp/proverif2.05.tar.gz
+          echo "4871f53c32ab4a04669a060c4886ba5d9080496963fb980a9a62d2c429ceabc4  /tmp/proverif2.05.tar.gz" | sha256sum -c -
+          mkdir -p /tmp/pv205 && tar -xzf /tmp/proverif2.05.tar.gz -C /tmp/pv205 --strip-components=1
+          (cd /tmp/pv205 && ./build -nointeract > /dev/null)
+          total_results=0
+          for model in morphpq_nkpq.pv morphpq_nkpq_broken_dh.pv morphpq_nkpq_broken_pq.pv morphpq_unlinkability.pv morphpq_psk_mutual.pv morphpq_v2_multihop_zero_trust.pv morphpq_v2_pqpcs_handover_roam.pv morphpq_v3_fork_evident_witness_and_relay.pv morphpq_pq_resumption_and_admission.pv; do
+            echo "=== Verifying $model ==="
+            out=$(/tmp/pv205/proverif "formal-proofs/$model")
+            results=$(printf '%s\n' "$out" | grep '^RESULT ' || true)
+            if [ -z "$results" ]; then
+              echo "ERROR: $model produced zero RESULT lines"
+              exit 1
+            fi
+            printf '%s\n' "$results"
+            if printf '%s\n' "$results" | grep -Eq '(is false|cannot be proved)'; then
+              echo "ERROR: $model failed verification (false or cannot be proved)"
+              exit 1
+            fi
+            while IFS= read -r line; do
+              case "$line" in
+                *" is true.") total_results=$((total_results + 1)) ;;
+                *)
+                  echo "ERROR: unexpected non-true RESULT line in $model: $line"
+                  exit 1
+                  ;;
+              esac
+            done <<< "$results"
+          done
+          if [ "$total_results" -ne 38 ]; then
+            echo "ERROR: expected 38 true ProVerif theorems, got ${total_results}"
+            exit 1
+          fi
+          echo "All 9 ProVerif models verified: ${total_results}/38 RESULT lines ending with 'is true.'"

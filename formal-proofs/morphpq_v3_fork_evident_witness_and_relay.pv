@@ -1,0 +1,359 @@
+(* ========================================================================= *)
+(* MorphPQ v3.0 — Fork-Evident M-of-N PQ Witness Log, BLAKE3 Merkle Node     *)
+(* Anchoring & `FRAME_FLAG_RELAY (0x04)` / `MPR2 (0xA2)` Isochronous Relay   *)
+(* (`Faz I` – `Faz L`: `CAT-04`, `CAT-05`, `CAT-09`, `CAT-11`)               *)
+(*                                                                           *)
+(* Adversary Model (Extreme Zero-Trust):                                     *)
+(*   - Phase 0: Control Plane primary hybrid signing keys (`cp_ed_sk`,       *)
+(*              `cp_pq_sk`) are COMPROMISED & given to the attacker!         *)
+(*   - Phase 0: Witness 1 (`w1_ed_sk`, `w1_pq_sk`) of the 3-witness roster   *)
+(*              is COMPROMISED & colludes with the attacker!                 *)
+(*   - Phase 0: Outer Entry Relay (`entry_pq_sk`) is COMPROMISED & operated  *)
+(*              by the attacker!                                             *)
+(*   - Phase 1: Honest Exit Node static PQ KEM key (`exit_pq_sk`) leaks to   *)
+(*              a harvest-now-decrypt-later adversary!                       *)
+(*                                                                           *)
+(* Proves 5/5 Theorems (`RESULT ... is true.`):                              *)
+(*   1. Split-View / Fork Impossibility across 2-of-3 PQ Witness Quorum:     *)
+(*      No two clients ever accept conflicting directory hashes chaining     *)
+(*      from the same `prev_directory_blake3` parent, even when the Control  *)
+(*      Plane AND 1 colluding witness are compromised!                       *)
+(*   2. Merkle-Anchored Exit Bundle Authenticity:                            *)
+(*      Clients never pin a rogue Exit `S_bundle` unapproved by honest       *)
+(*      append-only transparency witnesses.                                  *)
+(*   3. `FRAME_FLAG_RELAY (0x04)` / `RELAY_CELL_FLAG_COVER (0x01)` Isolation:*)
+(*      Hop-local `MPR2` cover cells can never leak into or forge an         *)
+(*      authenticated inner Exit data frame, even when Entry is compromised. *)
+(*   4. `MPR2` Inner C2S Payload Confidentiality under Mutual PQ-FS.         *)
+(*   5. `MPR2` Inner S2C Payload Confidentiality under Mutual PQ-FS.         *)
+(* ========================================================================= *)
+
+set reconstructTrace = false.
+
+free c_net: channel.
+
+type pq_skey.
+type pq_pkey.
+type pq_ct.
+type sig_skey.
+type sig_pkey.
+type pq_sig_skey.
+type pq_sig_pkey.
+type voprf_skey.
+type voprf_pkey.
+type key.
+type token.
+type blind_req.
+type blind_resp.
+
+(* ---- Post-Quantum KEM (NIST FIPS 203 ML-KEM-1024 — IND-CCA2) ---- *)
+fun pq_pub(pq_skey): pq_pkey.
+fun pq_encaps_ct(pq_pkey, bitstring): pq_ct.
+fun pq_encaps_ss(pq_pkey, bitstring): bitstring.
+fun pq_decaps(pq_skey, pq_ct): bitstring
+reduc forall sk: pq_skey, r: bitstring;
+    pq_decaps(sk, pq_encaps_ct(pq_pub(sk), r)) = pq_encaps_ss(pq_pub(sk), r).
+
+(* ---- Classical Ed25519 + Post-Quantum ML-DSA-87 Hybrid Signatures ---- *)
+fun ed_pk(sig_skey): sig_pkey.
+fun ed_sign(sig_skey, bitstring): bitstring.
+fun ed_verify(sig_pkey, bitstring, bitstring): bool
+reduc forall sk: sig_skey, m: bitstring;
+    ed_verify(ed_pk(sk), m, ed_sign(sk, m)) = true.
+
+fun mldsa_pk(pq_sig_skey): pq_sig_pkey.
+fun mldsa_sign(pq_sig_skey, bitstring, bitstring): bitstring.
+fun mldsa_verify(pq_sig_pkey, bitstring, bitstring, bitstring): bool
+reduc forall sk: pq_sig_skey, ctx: bitstring, m: bitstring;
+    mldsa_verify(mldsa_pk(sk), ctx, m, mldsa_sign(sk, ctx, m)) = true.
+
+(* ---- Target-Server Bound (`0x04`) FPS20 Clause Blind-Schnorr Ticket ---- *)
+fun voprf_pk(voprf_skey): voprf_pkey.
+fun voprf_bound_blind(bitstring, pq_pkey, bitstring): blind_req.
+fun voprf_eval(voprf_skey, blind_req): blind_resp.
+fun voprf_unblind(pq_pkey, bitstring, blind_resp): token.
+fun voprf_bound_verify(voprf_pkey, pq_pkey, token): bool
+reduc forall isk: voprf_skey, t: bitstring, sb: pq_pkey, r: bitstring;
+    voprf_bound_verify(
+        voprf_pk(isk),
+        sb,
+        voprf_unblind(sb, r, voprf_eval(isk, voprf_bound_blind(t, sb, r)))
+    ) = true.
+
+(* ---- Domain-Separated BLAKE3 Hashing, Merkle Commitment & KDF ---- *)
+fun b3_hash(bitstring): bitstring.
+fun dir_digest(bitstring): bitstring.
+fun witness_cosign_digest(bitstring, bitstring): bitstring.
+fun merkle_leaf(bitstring, pq_pkey): bitstring.
+fun merkle_root_commit(bitstring): bitstring.
+fun kdf_ck(bitstring, bitstring): bitstring.
+fun kdf_key(bitstring, bitstring): key.
+fun kdf_c2s(bitstring): key.
+fun kdf_s2c(bitstring): key.
+
+(* ---- AEAD (XChaCha20-Poly1305 with explicit frame_flags in AAD) ---- *)
+fun aead_enc(key, bitstring, bitstring): bitstring.
+fun aead_dec(key, bitstring, bitstring): bitstring
+reduc forall k: key, ad: bitstring, pt: bitstring;
+    aead_dec(k, ad, aead_enc(k, ad, pt)) = pt.
+
+const PROTO_ID: bitstring.
+const TAG_AUTH: bitstring.
+const TAG_META: bitstring.
+const DIR_SIGN_CTX: bitstring.
+const WITNESS_SIGN_CTX: bitstring.
+const GENESIS_PREV_HASH: bitstring.
+const WID_1: bitstring.
+const WID_2: bitstring.
+const WID_3: bitstring.
+const NODE_ID_EXIT: bitstring.
+
+const FRAME_FLAG_DATA: bitstring.
+const FRAME_FLAG_RELAY: bitstring.
+const MPR2_VERSION_A2: bitstring.
+const RELAY_CELL_FLAG_DATA: bitstring.
+const RELAY_CELL_FLAG_COVER: bitstring.
+
+free v3_inner_c2s_secret: bitstring [private].
+free v3_inner_s2c_secret: bitstring [private].
+
+event HonestWitnessChainRelease(bitstring, pq_pkey).
+event WitnessAppends(bitstring, bitstring, bitstring).
+event ClientAcceptsChainedDirectory(bitstring, bitstring).
+event ClientPinsExitFromDirectory(bitstring, pq_pkey).
+event ExitReceivesCoverCell(bitstring).
+event ExitTokenRedeemed(token, bitstring).
+
+restriction t: token, s1: bitstring, s2: bitstring;
+    event(ExitTokenRedeemed(t, s1)) && event(ExitTokenRedeemed(t, s2)) ==> s1 = s2.
+
+restriction wid: bitstring, prev: bitstring, h1: bitstring, h2: bitstring;
+    event(WitnessAppends(wid, prev, h1)) && event(WitnessAppends(wid, prev, h2)) ==> h1 = h2.
+
+(* ========================================================================= *)
+(* Security Queries (5/5)                                                    *)
+(* ========================================================================= *)
+
+query prev: bitstring, h1: bitstring, h2: bitstring;
+    event(ClientAcceptsChainedDirectory(prev, h1)) &&
+    event(ClientAcceptsChainedDirectory(prev, h2)) ==> h1 = h2.
+
+query prev: bitstring, ex_pk: pq_pkey;
+    event(ClientPinsExitFromDirectory(prev, ex_pk)) ==>
+    event(HonestWitnessChainRelease(prev, ex_pk)).
+
+query pad: bitstring;
+    event(ExitReceivesCoverCell(pad)).
+
+query attacker(v3_inner_c2s_secret).
+query attacker(v3_inner_s2c_secret).
+
+(* ========================================================================= *)
+(* Honest Out-of-Process PQ Witness Node (`W2` and `W3`)                     *)
+(* ========================================================================= *)
+let HonestWitnessNode(
+    wid: bitstring,
+    w_ed_sk: sig_skey,
+    w_pq_sk: pq_sig_skey,
+    cp_ed_pk: sig_pkey,
+    cp_pq_pk: pq_sig_pkey,
+    legit_exit_pq_pk: pq_pkey
+) =
+    in(c_net, (prev_h: bitstring, cand_payload: bitstring, cp_ed_sig: bitstring, cp_pq_sig: bitstring));
+    let (=prev_h, merkle_root: bitstring, =legit_exit_pq_pk) = cand_payload in
+    if merkle_root = merkle_root_commit(merkle_leaf(NODE_ID_EXIT, legit_exit_pq_pk)) then
+    let d_dir = dir_digest(cand_payload) in
+    if ed_verify(cp_ed_pk, d_dir, cp_ed_sig) = true then
+    if mldsa_verify(cp_pq_pk, DIR_SIGN_CTX, d_dir, cp_pq_sig) = true then
+    let payload_hash = b3_hash(cand_payload) in
+    event HonestWitnessChainRelease(prev_h, legit_exit_pq_pk);
+    event WitnessAppends(wid, prev_h, payload_hash);
+    let w_digest = witness_cosign_digest(wid, d_dir) in
+    let w_ed_sig = ed_sign(w_ed_sk, w_digest) in
+    let w_pq_sig = mldsa_sign(w_pq_sk, WITNESS_SIGN_CTX, w_digest) in
+    out(c_net, (wid, payload_hash, w_ed_sig, w_pq_sig)).
+
+letfun verify_slot(
+    wid: bitstring,
+    w_ed_pk: sig_pkey,
+    w_pq_pk: pq_sig_pkey,
+    d_dir: bitstring,
+    ed_s: bitstring,
+    pq_s: bitstring
+) =
+    let wd = witness_cosign_digest(wid, d_dir) in
+    if ed_verify(w_ed_pk, wd, ed_s) = true then
+        mldsa_verify(w_pq_pk, WITNESS_SIGN_CTX, wd, pq_s)
+    else
+        false.
+
+(* ========================================================================= *)
+(* Client Verifying 2-of-3 Distinct PQ Witness Quorum + Merkle Inclusion     *)
+(* + Executing `FRAME_FLAG_RELAY (0x04)` / `MPR2` Multi-Hop Tunnel           *)
+(* ========================================================================= *)
+let SovereignClient(
+    cp_ed_pk: sig_pkey,
+    cp_pq_pk: pq_sig_pkey,
+    w1_ed_pk: sig_pkey, w1_pq_pk: pq_sig_pkey,
+    w2_ed_pk: sig_pkey, w2_pq_pk: pq_sig_pkey,
+    w3_ed_pk: sig_pkey, w3_pq_pk: pq_sig_pkey,
+    entry_pq_pk: pq_pkey,
+    issuer_sk: voprf_skey
+) =
+    in(c_net, (
+        cand_payload: bitstring,
+        cp_ed_sig: bitstring,
+        cp_pq_sig: bitstring,
+        ed_sig_1: bitstring, pq_sig_1: bitstring,
+        ed_sig_2: bitstring, pq_sig_2: bitstring,
+        ed_sig_3: bitstring, pq_sig_3: bitstring
+    ));
+    let (=GENESIS_PREV_HASH, merkle_root: bitstring, cand_exit_pq_pk: pq_pkey) = cand_payload in
+    let d_dir = dir_digest(cand_payload) in
+    if ed_verify(cp_ed_pk, d_dir, cp_ed_sig) = true then
+    if mldsa_verify(cp_pq_pk, DIR_SIGN_CTX, d_dir, cp_pq_sig) = true then
+
+    let ok1 = verify_slot(WID_1, w1_ed_pk, w1_pq_pk, d_dir, ed_sig_1, pq_sig_1) in
+    let ok2 = verify_slot(WID_2, w2_ed_pk, w2_pq_pk, d_dir, ed_sig_2, pq_sig_2) in
+    let ok3 = verify_slot(WID_3, w3_ed_pk, w3_pq_pk, d_dir, ed_sig_3, pq_sig_3) in
+    let quorum_ok =
+        if ok1 = true then
+            (if ok2 = true then true else ok3)
+        else
+            (if ok2 = true then ok3 else false)
+    in
+    if quorum_ok = true then
+
+    if merkle_root = merkle_root_commit(merkle_leaf(NODE_ID_EXIT, cand_exit_pq_pk)) then
+
+    let dir_hash = b3_hash(cand_payload) in
+    event ClientAcceptsChainedDirectory(GENESIS_PREV_HASH, dir_hash);
+    event ClientPinsExitFromDirectory(GENESIS_PREV_HASH, cand_exit_pq_pk);
+
+    new t_ex: bitstring;
+    new r_ex: bitstring;
+    let tok_exit = voprf_unblind(
+        cand_exit_pq_pk,
+        r_ex,
+        voprf_eval(issuer_sk, voprf_bound_blind(t_ex, cand_exit_pq_pk, r_ex))
+    ) in
+
+    new opq_r: bitstring;
+    let oct_s = pq_encaps_ct(entry_pq_pk, opq_r) in
+    let oss_s = pq_encaps_ss(entry_pq_pk, opq_r) in
+    let out_ck = kdf_ck(PROTO_ID, oss_s) in
+    let out_c2s = kdf_c2s(out_ck) in
+    let out_s2c = kdf_s2c(out_ck) in
+    new osid: bitstring;
+    new cover_pad: bitstring;
+    let cover_cell = (MPR2_VERSION_A2, RELAY_CELL_FLAG_COVER, cand_exit_pq_pk, cover_pad) in
+    out(c_net, (oct_s, osid, aead_enc(out_c2s, (osid, FRAME_FLAG_RELAY), cover_cell)));
+
+    new iec_pq_sk: pq_skey;
+    let iec_pq_pk = pq_pub(iec_pq_sk) in
+    new ipq_r: bitstring;
+    let ict_s = pq_encaps_ct(cand_exit_pq_pk, ipq_r) in
+    let iss_s = pq_encaps_ss(cand_exit_pq_pk, ipq_r) in
+    let ick2 = kdf_ck(PROTO_ID, iss_s) in
+    let ik2  = kdf_key(PROTO_ID, iss_s) in
+    let inner_ch = (ict_s, aead_enc(ik2, PROTO_ID, (TAG_AUTH, tok_exit, iec_pq_pk))) in
+    let data_cell_ch = (MPR2_VERSION_A2, RELAY_CELL_FLAG_DATA, cand_exit_pq_pk, inner_ch) in
+    out(c_net, aead_enc(out_c2s, (osid, FRAME_FLAG_RELAY), data_cell_ch));
+
+    in(c_net, outer_sh: bitstring);
+    let (=MPR2_VERSION_A2, =RELAY_CELL_FLAG_DATA, =cand_exit_pq_pk, (ict_e: pq_ct, enc_sid: bitstring)) =
+        aead_dec(out_s2c, (osid, FRAME_FLAG_RELAY), outer_sh) in
+    let iss_e = pq_decaps(iec_pq_sk, ict_e) in
+    let ick4 = kdf_ck(ick2, iss_e) in
+    let ik4  = kdf_key(ick2, iss_e) in
+    let (=TAG_META, isid: bitstring) = aead_dec(ik4, PROTO_ID, enc_sid) in
+    let in_c2s = kdf_c2s(ick4) in
+    let in_s2c = kdf_s2c(ick4) in
+
+    let inner_pkt = aead_enc(in_c2s, (isid, FRAME_FLAG_DATA), v3_inner_c2s_secret) in
+    out(c_net, aead_enc(out_c2s, (osid, FRAME_FLAG_RELAY), (MPR2_VERSION_A2, RELAY_CELL_FLAG_DATA, cand_exit_pq_pk, inner_pkt)));
+
+    in(c_net, outer_dl: bitstring);
+    let (=MPR2_VERSION_A2, =RELAY_CELL_FLAG_DATA, =cand_exit_pq_pk, inner_dl: bitstring) =
+        aead_dec(out_s2c, (osid, FRAME_FLAG_RELAY), outer_dl) in
+    let pt_dl = aead_dec(in_s2c, (isid, FRAME_FLAG_DATA), inner_dl) in
+    0.
+
+(* ========================================================================= *)
+(* Honest Exit Node (`ServerMode::Tun` + `require_node_bound(true)`)         *)
+(* ========================================================================= *)
+let HonestExitNode(exit_pq_sk: pq_skey, issuer_pk: voprf_pkey) =
+    let exit_pq_pk = pq_pub(exit_pq_sk) in
+
+    in(c_net, (ict_s: pq_ct, enc_client_pq: bitstring));
+    let iss_s = pq_decaps(exit_pq_sk, ict_s) in
+    let ick2 = kdf_ck(PROTO_ID, iss_s) in
+    let ik2  = kdf_key(PROTO_ID, iss_s) in
+    let (=TAG_AUTH, tok: token, iec_pq_pk: pq_pkey) = aead_dec(ik2, PROTO_ID, enc_client_pq) in
+    if voprf_bound_verify(issuer_pk, exit_pq_pk, tok) = true then
+
+    new ipq_re: bitstring;
+    let ict_e = pq_encaps_ct(iec_pq_pk, ipq_re) in
+    let iss_e = pq_encaps_ss(iec_pq_pk, ipq_re) in
+    new isid: bitstring;
+    event ExitTokenRedeemed(tok, isid);
+    let ick4 = kdf_ck(ick2, iss_e) in
+    let ik4  = kdf_key(ick2, iss_e) in
+    let in_c2s = kdf_c2s(ick4) in
+    let in_s2c = kdf_s2c(ick4) in
+    out(c_net, (ict_e, aead_enc(ik4, PROTO_ID, (TAG_META, isid))));
+
+    in(c_net, inner_up: bitstring);
+    let inner_pt = aead_dec(in_c2s, (isid, FRAME_FLAG_DATA), inner_up) in
+    let (=MPR2_VERSION_A2, =RELAY_CELL_FLAG_COVER, pad: bitstring) = inner_pt in
+        event ExitReceivesCoverCell(pad)
+    else
+        out(c_net, aead_enc(in_s2c, (isid, FRAME_FLAG_DATA), v3_inner_s2c_secret)).
+
+process
+    new cp_ed_sk: sig_skey;
+    new cp_pq_sk: pq_sig_skey;
+    new w1_ed_sk: sig_skey;
+    new w1_pq_sk: pq_sig_skey;
+    new w2_ed_sk: sig_skey;
+    new w2_pq_sk: pq_sig_skey;
+    new w3_ed_sk: sig_skey;
+    new w3_pq_sk: pq_sig_skey;
+    new entry_pq_sk: pq_skey;
+    new exit_pq_sk: pq_skey;
+    new issuer_sk: voprf_skey;
+
+    let cp_ed_pk = ed_pk(cp_ed_sk) in
+    let cp_pq_pk = mldsa_pk(cp_pq_sk) in
+    let w1_ed_pk = ed_pk(w1_ed_sk) in
+    let w1_pq_pk = mldsa_pk(w1_pq_sk) in
+    let w2_ed_pk = ed_pk(w2_ed_sk) in
+    let w2_pq_pk = mldsa_pk(w2_pq_sk) in
+    let w3_ed_pk = ed_pk(w3_ed_sk) in
+    let w3_pq_pk = mldsa_pk(w3_pq_sk) in
+    let entry_pq_pk = pq_pub(entry_pq_sk) in
+    let exit_pq_pk = pq_pub(exit_pq_sk) in
+    let issuer_pk = voprf_pk(issuer_sk) in
+
+    out(c_net, (
+        cp_ed_pk, cp_pq_pk, cp_ed_sk, cp_pq_sk,
+        w1_ed_pk, w1_pq_pk, w1_ed_sk, w1_pq_sk,
+        w2_ed_pk, w2_pq_pk, w3_ed_pk, w3_pq_pk,
+        entry_pq_pk, entry_pq_sk,
+        exit_pq_pk, issuer_pk
+    ));
+
+    (
+      (!HonestWitnessNode(WID_2, w2_ed_sk, w2_pq_sk, cp_ed_pk, cp_pq_pk, exit_pq_pk)) |
+      (!HonestWitnessNode(WID_3, w3_ed_sk, w3_pq_sk, cp_ed_pk, cp_pq_pk, exit_pq_pk)) |
+      (!SovereignClient(
+          cp_ed_pk, cp_pq_pk,
+          w1_ed_pk, w1_pq_pk,
+          w2_ed_pk, w2_pq_pk,
+          w3_ed_pk, w3_pq_pk,
+          entry_pq_pk,
+          issuer_sk
+      )) |
+      (!HonestExitNode(exit_pq_sk, issuer_pk)) |
+      (phase 1; out(c_net, exit_pq_sk))
+    )

@@ -1,0 +1,90 @@
+(* ========================================================================= *)
+(* MorphPQ (v1.0) — Symbolic Non-Abort Unlinkability Flow Model (ProVerif)   *)
+(* Models a COLLUDING Control Plane (adversary controls issuer_sk!) and      *)
+(* VPN Node trying to link a redeemed blind token back to Alice vs. Bob.     *)
+(*                                                                           *)
+(* EXPLICIT SCOPE (`CRIT-06` honesty boundary — see formal-proofs/README.md):*)
+(* - Verifies symbolic message-flow observational equivalence (`choice`)     *)
+(*   ONLY in the non-aborting execution where BOTH Alice and Bob receive     *)
+(*   valid responses under a single globally pinned `pinned_issuer_pk`.      *)
+(* - The algebraic information-theoretic hiding proof of Ristretto255        *)
+(*   Blind-Schnorr blinding (`R' = R + alpha*G + beta*PK`, `c = c' + beta`,  *)
+(*   `s' = s + alpha`) cannot be expressed in ProVerif's free term algebra   *)
+(*   and is instead proven mathematically in `WHITEPAPER.md` §6.             *)
+(* - Out of scope of this symbolic model: (1) selective-abort linking where  *)
+(*   a malicious Control Plane corrupts Bob's Round-2 response so only Alice *)
+(*   redeems; (2) split-view directory equivocation without external witness *)
+(*   key transparency; (3) `AuthPayload.epoch_id` grace-window skew tagging. *)
+(* ========================================================================= *)
+
+free c_pub: channel.
+
+type skey.
+type pkey.
+type nonce_k.
+type commitment.
+type blind_chal.
+type blind_resp.
+type token.
+type node_bundle.
+
+(* ---- 2-Round Zero-Trust Target-Server Bound Blind-Schnorr (`0x04`) ---- *)
+fun blind_pk(skey): pkey.
+fun commit(nonce_k): commitment.
+fun blind_challenge(node_bundle, bitstring, bitstring, commitment): blind_chal.
+fun sign(skey, nonce_k, blind_chal): blind_resp.
+fun bound_token(skey, node_bundle, bitstring): token.
+
+(* Unblinding cancels blinding pad r_pad and issuer commitment nonce k,
+   yielding a randomized R'=rho token cryptographically bound to `nb` (`BLAKE3(S_bundle)`).
+   Any response using the wrong nonce, wrong challenge, or corrupted scalar
+   fails to reduce and causes the honest client to abort. *)
+fun unblind_for_node(node_bundle, bitstring, bitstring, blind_resp): token
+reduc forall isk: skey, k: nonce_k, nb: node_bundle, rho: bitstring, r_pad: bitstring;
+    unblind_for_node(nb, rho, r_pad, sign(isk, k, blind_challenge(nb, rho, r_pad, commit(k)))) = bound_token(isk, nb, rho).
+
+(* Offline verification on the Edge VPN Node uses ONLY public `(pinned_issuer_pk, nb, tok)`:
+   NO client secret `rho` is ever passed to the verifier, and a rogue/seized Node A (`nb_a`)
+   cannot replay `tok` against Node B (`nb_b != nb_a`). *)
+fun verify_bound_token(pkey, node_bundle, token): bool
+reduc forall isk: skey, nb: node_bundle, rho: bitstring;
+    verify_bound_token(blind_pk(isk), nb, bound_token(isk, nb, rho)) = true.
+
+const ALICE_ID: bitstring.
+const BOB_ID: bitstring.
+const TARGET_NODE_BUNDLE: node_bundle.
+
+process
+    (* Adversary (colluding Control Plane + Edge VPN Node) knows issuer_sk and TARGET_NODE_BUNDLE! *)
+    new issuer_sk: skey;
+    let pinned_issuer_pk = blind_pk(issuer_sk) in
+    out(c_pub, (issuer_sk, pinned_issuer_pk, TARGET_NODE_BUNDLE));
+
+    (* Alice and Bob each sample uniform R' randomizers (`rho`) and one-time Z_l blinding pads (`r_pad`) *)
+    new rho_alice: bitstring;
+    new r_pad_alice: bitstring;
+    new rho_bob: bitstring;
+    new r_pad_bob: bitstring;
+
+    (* Round 1: Adversarial Control Plane supplies commitments R_alice, R_bob *)
+    in(c_pub, R_alice: commitment);
+    in(c_pub, R_bob: commitment);
+
+    (* Alice and Bob send blinded challenges bound to their identities while hiding TARGET_NODE_BUNDLE & rho *)
+    out(c_pub, (ALICE_ID, blind_challenge(TARGET_NODE_BUNDLE, rho_alice, r_pad_alice, R_alice)));
+    out(c_pub, (BOB_ID,   blind_challenge(TARGET_NODE_BUNDLE, rho_bob,   r_pad_bob,   R_bob)));
+
+    (* Round 2: Receive REAL blind signature responses from the adversarial Control Plane *)
+    in(c_pub, resp_alice: blind_resp);
+    in(c_pub, resp_bob: blind_resp);
+
+    (* Unblind and strictly verify BOTH real responses using ONLY public (pinned_issuer_pk, TARGET_NODE_BUNDLE).
+       If either response is forged, corrupted, or signed with a split key, abort! *)
+    let tok_alice = unblind_for_node(TARGET_NODE_BUNDLE, rho_alice, r_pad_alice, resp_alice) in
+    if verify_bound_token(pinned_issuer_pk, TARGET_NODE_BUNDLE, tok_alice) = true then
+    let tok_bob = unblind_for_node(TARGET_NODE_BUNDLE, rho_bob, r_pad_bob, resp_bob) in
+    if verify_bound_token(pinned_issuer_pk, TARGET_NODE_BUNDLE, tok_bob) = true then
+
+    (* Redemption: only after both real tokens verify, redeem one token on public channel.
+       Can colluding Control Plane + Edge VPN Node distinguish Alice vs Bob? *)
+    out(c_pub, choice[tok_alice, tok_bob])
