@@ -1,0 +1,95 @@
+{
+  "benchmark_id": "morphpq-v1.0.0-rc.1-fra-ams-wan-20261229T035701Z",
+  "timestamp_utc": "2026-12-29T03:57:01Z",
+  "git_tag": "v1.0.0-rc.1",
+  "git_commit": "57c1a73e56415a3a3943eb62bc8eb0777a59303e",
+  "topology": {
+    "server_node": {
+      "name": "eu-de-fra-01",
+      "region": "europe-west3-a (Frankfurt, Germany)",
+      "machine_type": "e2-standard-2 (2 vCPU, 8 GB RAM)",
+      "os": "Ubuntu 24.04 LTS x86_64",
+      "tunnel_mtu": 1280
+    },
+    "client_node": {
+      "name": "eu-nl-ams-01",
+      "region": "europe-west4-a (Netherlands / Amsterdam region)",
+      "machine_type": "e2-standard-2 (2 vCPU, 8 GB RAM)",
+      "os": "Ubuntu 24.04 LTS x86_64",
+      "tunnel_mtu": 1280
+    }
+  },
+  "shell2_foreign_active_probe_https_status": 200,
+  "results": {
+    "raw_network": {
+      "rtt_min_ms": 8.49,
+      "rtt_p50_ms": 8.67,
+      "rtt_p95_ms": 9.489,
+      "delta_ms": 0.0,
+      "throughput_mbps": 2168.3,
+      "throughput_mode": "iperf3_tcp_single_stream"
+    },
+    "wireguard_pq_psk": {
+      "handshake_p50_ms": 15.444,
+      "rtt_p50_ms": 9.29,
+      "delta_ms": 0.62,
+      "throughput_mbps": 603.4,
+      "throughput_mode": "iperf3_tcp_single_stream",
+      "roam_drops": 0
+    },
+    "openvpn_2_6_udp_tls13": {
+      "handshake_p50_ms": 49.733,
+      "rtt_p50_ms": 9.855,
+      "delta_ms": 1.185,
+      "throughput_mbps": 151.3,
+      "throughput_mode": "iperf3_tcp_single_stream"
+    },
+    "vless_reality_xray_26_12_22": {
+      "handshake_p50_ms": 26.752,
+      "rtt_p50_ms": 9.257,
+      "delta_ms": 0.587,
+      "throughput_mbps": 1639.8,
+      "throughput_mode": "iperf3_tcp_l4_proxy_stream"
+    },
+    "morphpq_shell0_raw_udp": {
+      "handshake_p50_ms": 21.755,
+      "rtt_p50_ms": 9.18,
+      "delta_ms": 0.51,
+      "throughput_mbps": 168.9,
+      "throughput_mode": "bidirectional_aead_echo_single_session",
+      "roam_drops": 0
+    },
+    "morphpq_shell1_quic_v1_mask": {
+      "handshake_cold_3plus2_p50_ms": 23.363,
+      "handshake_pq_resumption_1plus1_p50_ms": 10.32,
+      "rtt_p50_ms": 9.37,
+      "delta_ms": 0.7,
+      "throughput_mbps": 117.2,
+      "throughput_mode": "bidirectional_aead_echo_single_session",
+      "roam_drops": 0
+    },
+    "morphpq_shell2_tls13_decoy_ech": {
+      "handshake_p50_ms": 39.637,
+      "rtt_p50_ms": 9.14,
+      "delta_ms": 0.47,
+      "throughput_mbps": 83.1,
+      "throughput_mode": "bidirectional_double_aead_echo_single_session",
+      "foreign_probe_https_status": 200
+    },
+    "morphpq_shell3_wss_cdn_zero_rsa": {
+      "handshake_p50_ms": 41.694,
+      "rtt_p50_ms": 10.094,
+      "delta_ms": 1.424,
+      "throughput_mbps": 70.0,
+      "throughput_mode": "bidirectional_nginx_tls13_ws_aead_echo_single_session"
+    },
+    "morphpq_shell4_h3_masque_connect_ip": {
+      "handshake_p50_ms": 23.524,
+      "rtt_p50_ms": 9.55,
+      "delta_ms": 0.88,
+      "throughput_mbps": 118.9,
+      "throughput_mode": "bidirectional_aead_echo_single_session",
+      "roam_drops": 0
+    }
+  }
+}

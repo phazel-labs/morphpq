@@ -26,6 +26,23 @@ All nine symbolic models are machine-checked with **ProVerif 2.05** (**`38/38 is
 - **v3.0 Fork-Evident `2-of-2` PQ Witness Transparency Log & `MPR2` `1,180 B` Cover Relay (`morphpq_v3_fork_evident_witness_and_relay.pv`, `5/5`):** Same-Serial & Skipped-Serial Split-View Immunity (`prev_directory_blake3`), Honest-Witness Merkle Exit Anchoring & `MPR2` `0x04` `C2S`/`S2C` PQ-FS Confidentiality -> **`true`**
 - **v3.2 Quantum Shor Oracle `ML-DSA-87` Cohort Admission (`0x05`) & `< 60 ms` `1+1` `PQ-Resumption` (`morphpq_pq_resumption_and_admission.pv`, `6/6`):** Post-Quantum Resumption Secrecy, STEK-Rotation Forward Secrecy, Single-Use Nullifier Anti-Replay & CRQC Cohort Admission Soundness -> **`true`**
 
+## Empirical 2-VPS WAN Comparative Benchmarks (`eu-de-fra-01` ↔ `eu-nl-ams-01`)
+Measured live on **2026-12-29** (`2026-12-29T03:57:01Z`, `v1.0.0-rc.1`, `MTU 1280`, `2× Ubuntu 24.04 LTS e2-standard-2`, Frankfurt `europe-west3-a` ↔ Amsterdam `europe-west4-a`). See [WHITEPAPER.md §9.4](WHITEPAPER.md#94-empirical-2-vps-live-wan-comparative-benchmarks-eu-de-fra-01---eu-nl-ams-01), IP-sanitized raw dataset [benchmarks/wan_benchmarks_fra_ams.json](benchmarks/wan_benchmarks_fra_ams.json), and [morphpq.org/benchmarks](https://morphpq.org/benchmarks):
+
+| Protocol / Transport | Handshake `p50` (WAN) | Tunnel RTT `p50` (`Δms`) | Throughput | Active Probe (443) | Roam Drops |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Baseline Raw Network** | — | `8.670 ms` (`0.000 ms`) | `2,168.3 Mbps` (`iperf3`) | — | — |
+| **WireGuard (Kernel + 256-bit PQ-PSK)** | `15.444 ms` | `9.290 ms` (`+0.620 ms`) | `603.4 Mbps` (`iperf3`) | N/A (UDP silent drop) | `0` |
+| **OpenVPN 2.6 (UDP, TLS 1.3 + AES-GCM)** | `49.733 ms` | `9.855 ms` (`+1.185 ms`) | `151.3 Mbps` (`iperf3`) | Fingerprinted TLS | Re-handshake |
+| **VLESS + Reality (`Xray`, X25519 TCP)** | `26.752 ms` | `9.257 ms` (`+0.587 ms`) | `1,639.8 Mbps` (`iperf3` L4) | Reality fallback | TCP reset |
+| **MorphPQ Shell 0 (`RawUdp`, `ML-KEM-1024`)** | **`21.755 ms`** | **`9.180 ms` (`+0.510 ms`)** | **`168.9 Mbps`** (2-way echo) | N/A (UDP silent drop) | **`0`** |
+| **MorphPQ Shell 1 (`QuicV1Mask` + `1+1` Resume)** | **`10.320 ms`** (`1+1`) / `23.363 ms` | **`9.370 ms` (`+0.700 ms`)** | **`117.2 Mbps`** (2-way echo) | **Encrypted Retry + `/24` Sketch** | **`0`** |
+| **MorphPQ Shell 2 (`Tls13Decoy` Split-SNI ECH)** | **`39.637 ms`** | **`9.140 ms` (`+0.470 ms`)** | **`83.1 Mbps`** (2-way double-AEAD) | **Verified Decoy `HTTPS 200`** | TCP reconnect |
+| **MorphPQ Shell 3 (`WssCdn` Zero-RSA TLS 1.3)** | **`41.694 ms`** | **`10.094 ms` (`+1.424 ms`)** | **`70.0 Mbps`** (Nginx TLS + WS) | **CDN HTTP/WS origin** | TCP reconnect |
+| **MorphPQ Shell 4 (`H3Masque` `CONNECT-IP`)** | **`23.524 ms`** | **`9.550 ms` (`+0.880 ms`)** | **`118.9 Mbps`** (2-way echo) | **HTTP/3 MASQUE `CONNECT-IP`** | **`0`** |
+
+*Methodology note: Baseline/WireGuard/OpenVPN/VLESS throughput measures unidirectional `iperf3` TCP streams (`VLESS+Reality` is a Layer-4 proxy without L3 IP encapsulation or PQ KEMs), whereas MorphPQ WAN throughput measures single-session bidirectional round-trip AEAD echo goodput (local single-core `PacketArena<64>` TX seal capacity is `2.98–3.77 Gbps`). Foreign TLS 1.3 active probes against live Frankfurt `Shell 2` returned `HTTPS 200` with `0` TLS alerts and `0` TCP resets.*
+
 ## Workspace Architecture & Hybrid Licensing
 
 ### Layer 1 — Protocol Standard & Minimal Core (`MIT OR Apache-2.0`)
